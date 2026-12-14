@@ -1,15 +1,15 @@
-// 一个最小的命令行 AI agent：在工作区目录里查看、搜索、修改文件。
+// A minimal command-line AI agent that views, searches and edits files in a workspace directory.
 //
-// 使用 OpenAI Chat Completions 格式，通过环境变量切换模型服务：
+// It uses the OpenAI Chat Completions format; environment variables select the model service:
 //
-//	LLM_BASE_URL  接口地址，默认 OpenAI（https://api.openai.com/v1）
-//	LLM_API_KEY   API key，未设置时使用 OPENAI_API_KEY
-//	LLM_MODEL     模型名，默认 gpt-5.5
+//	LLM_BASE_URL  API base URL, default OpenAI (https://api.openai.com/v1)
+//	LLM_API_KEY   API key; falls back to OPENAI_API_KEY if unset
+//	LLM_MODEL     model name, default gpt-5.5
 //
-// 用法：
+// Usage:
 //
 //	export LLM_API_KEY=...
-//	go run . [-c] [工作区目录，默认当前目录]    -c 继续上次的会话
+//	go run . [-c] [workspace dir, default: current dir]    -c resumes the last session
 package main
 
 import (
@@ -29,9 +29,9 @@ import (
 )
 
 func main() {
-	resume := flag.Bool("c", false, "继续上次的会话")
+	resume := flag.Bool("c", false, "resume the last session")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "用法: example-agent [-c] [工作区目录，默认当前目录]")
+		fmt.Fprintln(os.Stderr, "usage: example-agent [-c] [workspace dir, default: current dir]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -52,11 +52,11 @@ func main() {
 	if key := os.Getenv("LLM_API_KEY"); key != "" {
 		opts = append(opts, option.WithAPIKey(key))
 	}
-	// 长期记忆：保存在工作区的 .agent/memory.md，启动时拼进系统提示词。
+	// Long-term memory lives in the workspace's .agent/memory.md and is appended to the system prompt at startup.
 	mem := agent.Memory{Path: filepath.Join(root, ".agent", "memory.md")}
 	memSection, err := mem.PromptSection()
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "读取长期记忆失败:", err)
+		fmt.Fprintln(os.Stderr, "failed to read long-term memory:", err)
 		os.Exit(1)
 	}
 	tools := append(ws.Tools(), mem.Tools()...)
@@ -77,32 +77,32 @@ func main() {
 	a.Confirm = func(name string, input json.RawMessage) bool {
 		var in struct{ Path, Content string }
 		_ = json.Unmarshal(input, &in)
-		fmt.Printf("  ⚠️  agent 想写入 %s（%d 字节）:\n%s\n  允许吗？[y/N] ",
+		fmt.Printf("  ⚠️  the agent wants to write %s (%d bytes):\n%s\n  Allow? [y/N] ",
 			in.Path, len(in.Content), indent(truncate(in.Content, 800)))
 		ans, _ := readLine()
 		return strings.EqualFold(ans, "y")
 	}
 
-	memInfo := "空"
+	memInfo := "empty"
 	if memSection != "" {
-		memInfo = "已加载 " + mem.Path
+		memInfo = "loaded " + mem.Path
 	}
-	// 会话持久化：每轮对话后保存到 .agent/session.json，-c 启动时恢复。
+	// Session persistence: saved to .agent/session.json after every turn, restored when started with -c.
 	sessionPath := filepath.Join(root, ".agent", "session.json")
-	sessionInfo := "新会话（用 -c 启动可继续上次的会话）"
+	sessionInfo := "new session (start with -c to resume the last one)"
 	if *resume {
 		n, err := a.LoadSession(sessionPath)
 		if err != nil {
-			fmt.Fprintln(os.Stderr, "恢复会话失败:", err)
+			fmt.Fprintln(os.Stderr, "failed to resume session:", err)
 			os.Exit(1)
 		}
-		sessionInfo = fmt.Sprintf("继续上次的会话（%d 条消息）", n)
+		sessionInfo = fmt.Sprintf("resumed the last session (%d messages)", n)
 		if n == 0 {
-			sessionInfo = "没有找到上次的会话，开始新会话"
+			sessionInfo = "no previous session found; starting a new one"
 		}
 	}
 
-	fmt.Printf("文件助手已启动\n  工作区: %s\n  模型:   %s @ %s\n  记忆:   %s\n  会话:   %s\n输入任务，exit 退出。\n",
+	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\nType a task, or exit to quit.\n",
 		root, model, baseURL, memInfo, sessionInfo)
 	if *resume {
 		printRecent(a.Transcript(), 6)
@@ -118,18 +118,19 @@ func main() {
 		}
 		reply, err := a.Run(context.Background(), input)
 		if err != nil {
-			fmt.Println("错误:", err)
+			fmt.Println("error:", err)
 		} else {
 			fmt.Println("\n" + reply)
 		}
-		// 每轮都保存，Ctrl+C 或崩溃时最多丢失正在进行的这一轮。
+		// Save after every turn, so Ctrl+C or a crash loses at most the turn in progress.
 		if err := a.SaveSession(sessionPath); err != nil {
-			fmt.Println("保存会话失败:", err)
+			fmt.Println("failed to save session:", err)
 		}
 	}
 }
 
-// printRecent 回显最近 n 条历史，让用户知道上次聊到哪里。工具结果不显示（通常是大段文件内容）。
+// printRecent shows the last n history entries so the user knows where the conversation left off.
+// Tool results are skipped (they are usually long file contents).
 func printRecent(entries []agent.Entry, n int) {
 	var shown []agent.Entry
 	for _, e := range entries {
@@ -141,10 +142,10 @@ func printRecent(entries []agent.Entry, n int) {
 		return
 	}
 	if len(shown) > n {
-		fmt.Printf("\n—— 上次会话的最近 %d 条（共 %d 条，省略更早的）——\n", n, len(shown))
+		fmt.Printf("\n—— last %d of %d messages from the previous session ——\n", n, len(shown))
 		shown = shown[len(shown)-n:]
 	} else {
-		fmt.Println("\n—— 上次会话 ——")
+		fmt.Println("\n—— previous session ——")
 	}
 	for _, e := range shown {
 		text := truncate(strings.ReplaceAll(e.Text, "\n", " "), 200)
@@ -157,7 +158,7 @@ func printRecent(entries []agent.Entry, n int) {
 			fmt.Println(text)
 		}
 	}
-	fmt.Println("—— 以上是上次的会话，可以接着聊 ——")
+	fmt.Println("—— end of previous session; carry on ——")
 }
 
 func getenv(key, fallback string) string {

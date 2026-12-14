@@ -15,12 +15,12 @@ import (
 	"github.com/openai/openai-go/v3/shared"
 )
 
-// Tool 是工具系统的最小单元：给模型看的定义 + 真正干活的函数。
+// Tool is the smallest unit of the tool system: a definition the model sees plus the function that does the work.
 type Tool struct {
 	Def shared.FunctionDefinitionParam
-	// Run 接收模型生成的原始 JSON 参数，返回给模型看的文本结果。
+	// Run takes the raw JSON arguments the model produced and returns a text result for the model.
 	Run func(input json.RawMessage) (string, error)
-	// NeedsConfirm 为 true 时，执行前要经过人工确认（写操作）。
+	// NeedsConfirm means a human must approve the call before it runs (writes).
 	NeedsConfirm bool
 }
 
@@ -29,12 +29,12 @@ const (
 	maxSearchHits = 100
 )
 
-// Workspace 把所有文件操作限制在 Root 目录内，防止模型访问工作区外的文件。
+// Workspace keeps every file operation inside Root, so the model cannot reach files outside the workspace.
 type Workspace struct {
 	Root string
 }
 
-// resolve 把模型给出的相对路径转成绝对路径，并拒绝逃出工作区的路径。
+// resolve turns a path from the model into an absolute path and rejects paths that escape the workspace.
 func (w Workspace) resolve(p string) (string, error) {
 	if p == "" {
 		p = "."
@@ -42,12 +42,12 @@ func (w Workspace) resolve(p string) (string, error) {
 	abs := filepath.Join(w.Root, filepath.Clean("/"+p))
 	rel, err := filepath.Rel(w.Root, abs)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return "", fmt.Errorf("路径 %q 不在工作区内", p)
+		return "", fmt.Errorf("path %q is outside the workspace", p)
 	}
 	return abs, nil
 }
 
-// schema 是构造 JSON Schema 的小助手。
+// schema is a small helper for building a JSON Schema.
 func schema(props map[string]any, required ...string) map[string]any {
 	if required == nil {
 		required = []string{}
@@ -55,8 +55,8 @@ func schema(props map[string]any, required ...string) map[string]any {
 	return map[string]any{"type": "object", "properties": props, "required": required}
 }
 
-// tool 构造一个 function 工具定义（OpenAI Chat Completions 格式，各家兼容接口通用）。
-// 不设置 strict：strict 模式要求所有参数必填，而且不是所有兼容接口都支持。
+// tool builds a function tool definition (OpenAI Chat Completions format, shared by compatible APIs).
+// strict is not set: strict mode makes every parameter required, and not every compatible API supports it.
 func tool(name, desc string, params map[string]any) shared.FunctionDefinitionParam {
 	return shared.FunctionDefinitionParam{
 		Name:        name,
@@ -67,45 +67,45 @@ func tool(name, desc string, params map[string]any) shared.FunctionDefinitionPar
 
 func str(desc string) map[string]any { return map[string]any{"type": "string", "description": desc} }
 
-// decode 解析模型给的参数；失败时返回的错误会作为 is_error 结果交给模型，让它自己纠正。
+// decode parses the model's arguments. On failure the error is returned to the model as the tool result so it can correct itself.
 func decode[T any](raw json.RawMessage) (T, error) {
 	var v T
 	if err := json.Unmarshal(raw, &v); err != nil {
-		return v, fmt.Errorf("参数不是合法 JSON: %w", err)
+		return v, fmt.Errorf("arguments are not valid JSON: %w", err)
 	}
 	return v, nil
 }
 
-// Tools 返回 agent 可用的全部工具。
+// Tools returns every tool the agent can use.
 func (w Workspace) Tools() []Tool {
 	return []Tool{
 		{
 			Def: tool("list_files",
-				"列出工作区中某个目录下的文件和子目录（不递归）。目录名以 / 结尾。想了解项目结构时先用它。",
-				schema(map[string]any{"path": str("相对工作区的目录路径，默认为根目录 .")})),
+				"List the files and subdirectories of a workspace directory (not recursive). Directory names end with /. Use this first to learn the project layout.",
+				schema(map[string]any{"path": str("Directory path relative to the workspace; defaults to the root .")})),
 			Run: w.listFiles,
 		},
 		{
 			Def: tool("read_file",
-				"读取工作区中一个文本文件的完整内容（最多 100KB）。修改文件前必须先读。",
-				schema(map[string]any{"path": str("相对工作区的文件路径")}, "path")),
+				"Read the full content of a text file in the workspace (up to 100KB). Always read a file before changing it.",
+				schema(map[string]any{"path": str("File path relative to the workspace")}, "path")),
 			Run: w.readFile,
 		},
 		{
 			Def: tool("search",
-				"在工作区文件中搜索包含某个字符串的行（区分大小写），返回 文件:行号: 内容。不知道某段代码在哪个文件时使用。",
+				"Search workspace files for lines containing a string (case-sensitive). Returns file:line: content. Use it when you don't know which file holds some code.",
 				schema(map[string]any{
-					"query": str("要搜索的字符串"),
-					"path":  str("在哪个目录下搜索，默认为根目录 ."),
+					"query": str("The string to search for"),
+					"path":  str("Directory to search in; defaults to the root ."),
 				}, "query")),
 			Run: w.search,
 		},
 		{
 			Def: tool("write_file",
-				"把完整内容写入工作区中的文件（覆盖已有内容，必要时创建目录）。执行前会请求用户确认；用户拒绝时不要重试同样的写入。",
+				"Write the complete content to a workspace file (overwrites existing content, creates directories as needed). The user is asked to confirm first; if they reject it, do not retry the same write.",
 				schema(map[string]any{
-					"path":    str("相对工作区的文件路径"),
-					"content": str("文件的完整新内容"),
+					"path":    str("File path relative to the workspace"),
+					"content": str("The complete new content of the file"),
 				}, "path", "content")),
 			Run:          w.writeFile,
 			NeedsConfirm: true,
@@ -135,7 +135,7 @@ func (w Workspace) listFiles(raw json.RawMessage) (string, error) {
 		b.WriteString(name + "\n")
 	}
 	if b.Len() == 0 {
-		return "（空目录）", nil
+		return "(empty directory)", nil
 	}
 	return b.String(), nil
 }
@@ -154,10 +154,10 @@ func (w Workspace) readFile(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	if info.IsDir() {
-		return "", fmt.Errorf("%q 是目录，请用 list_files", in.Path)
+		return "", fmt.Errorf("%q is a directory; use list_files", in.Path)
 	}
 	if info.Size() > maxReadBytes {
-		return "", fmt.Errorf("文件有 %d 字节，超过 %d 字节上限；请用 search 定位需要的部分", info.Size(), maxReadBytes)
+		return "", fmt.Errorf("file is %d bytes, over the %d-byte limit; use search to find the part you need", info.Size(), maxReadBytes)
 	}
 	data, err := os.ReadFile(p)
 	if err != nil {
@@ -172,7 +172,7 @@ func (w Workspace) search(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	if in.Query == "" {
-		return "", errors.New("query 不能为空")
+		return "", errors.New("query must not be empty")
 	}
 	root, err := w.resolve(in.Path)
 	if err != nil {
@@ -182,11 +182,11 @@ func (w Workspace) search(raw json.RawMessage) (string, error) {
 	errStop := errors.New("stop")
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil // 跳过读不了的目录
+			return nil // skip directories we cannot read
 		}
 		if d.IsDir() {
 			if n := d.Name(); n != "." && strings.HasPrefix(n, ".") {
-				return filepath.SkipDir // 跳过 .git 等隐藏目录
+				return filepath.SkipDir // skip hidden directories such as .git
 			}
 			return nil
 		}
@@ -214,12 +214,12 @@ func (w Workspace) search(raw json.RawMessage) (string, error) {
 		return "", walkErr
 	}
 	if len(hits) == 0 {
-		return "没有找到匹配的行", nil
+		return "no matching lines", nil
 	}
 	sort.Strings(hits)
 	out := strings.Join(hits, "\n")
 	if len(hits) >= maxSearchHits {
-		out += fmt.Sprintf("\n（结果已截断为前 %d 条，请缩小搜索范围）", maxSearchHits)
+		out += fmt.Sprintf("\n(results truncated to the first %d; narrow the search)", maxSearchHits)
 	}
 	return out, nil
 }
@@ -230,7 +230,7 @@ func (w Workspace) writeFile(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	if in.Path == "" {
-		return "", errors.New("path 不能为空")
+		return "", errors.New("path must not be empty")
 	}
 	p, err := w.resolve(in.Path)
 	if err != nil {
@@ -242,5 +242,5 @@ func (w Workspace) writeFile(raw json.RawMessage) (string, error) {
 	if err := os.WriteFile(p, []byte(in.Content), 0o644); err != nil {
 		return "", err
 	}
-	return fmt.Sprintf("已写入 %s（%d 字节）", in.Path, len(in.Content)), nil
+	return fmt.Sprintf("wrote %s (%d bytes)", in.Path, len(in.Content)), nil
 }

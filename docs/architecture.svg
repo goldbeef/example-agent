@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1340 680" width="1340" height="680" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#b9b8ab"/>
+    </marker>
+  </defs>
+  <style>
+    .box { fill: #ffffff; stroke: #d6d5cb; stroke-width: 2; }
+    .core { fill: #e3eef9; stroke: #2f7bd6; stroke-width: 3; }
+    .title { font-size: 21px; font-weight: 700; fill: #1a1a1a; text-anchor: middle; }
+    .sub { font-size: 17px; fill: #555; text-anchor: middle; }
+    .label { font-size: 17px; fill: #555; }
+    .line { stroke: #b9b8ab; stroke-width: 2; fill: none; marker-end: url(#arrow); }
+  </style>
+  <rect width="1340" height="680" fill="#ffffff"/>
+
+  <text x="44" y="58" font-size="24" font-weight="700" fill="#1a1a1a">The agent loop goes back and forth between the model and the tools until the task is done</text>
+
+  <!-- orchestration layer -->
+  <rect x="348" y="114" width="564" height="508" rx="14" fill="none" stroke="#c9c8be" stroke-width="2" stroke-dasharray="7 6"/>
+  <text x="374" y="154" font-size="18" font-weight="700" fill="#555">Orchestration layer (your code)</text>
+
+  <!-- user -->
+  <rect class="box" x="42" y="184" width="226" height="126" rx="12"/>
+  <text class="title" x="155" y="226">User</text>
+  <text class="sub" x="155" y="256">Gives the task</text>
+  <text class="sub" x="155" y="282">Gets the final answer</text>
+
+  <!-- agent loop -->
+  <rect class="core" x="374" y="184" width="510" height="126" rx="12"/>
+  <text class="title" x="629" y="226">Agent loop</text>
+  <text class="sub" x="629" y="256">Call the model → check for tool calls</text>
+  <text class="sub" x="629" y="282">Run tools → append results to messages</text>
+
+  <!-- LLM -->
+  <rect class="box" x="1000" y="184" width="300" height="126" rx="12"/>
+  <text class="title" x="1150" y="226">LLM</text>
+  <text class="sub" x="1150" y="256">Reasons and decides the next step</text>
+  <text class="sub" x="1150" y="282">Returns text or tool calls</text>
+
+  <!-- system prompt -->
+  <rect class="box" x="374" y="354" width="240" height="98" rx="12"/>
+  <text class="title" x="494" y="394">System prompt</text>
+  <text class="sub" x="494" y="424">Role, goals, boundaries</text>
+
+  <!-- context & memory -->
+  <rect class="box" x="644" y="354" width="240" height="98" rx="12"/>
+  <text class="title" x="764" y="394">Context &amp; memory</text>
+  <text class="sub" x="764" y="424">messages history</text>
+
+  <!-- tool registry -->
+  <rect class="box" x="374" y="496" width="510" height="98" rx="12"/>
+  <text class="title" x="629" y="536">Tool registry &amp; executor</text>
+  <text class="sub" x="629" y="566">Name + description + JSON Schema + function</text>
+
+  <!-- environment -->
+  <rect class="box" x="1000" y="496" width="300" height="98" rx="12"/>
+  <text class="title" x="1150" y="536">External environment</text>
+  <text class="sub" x="1150" y="566">Files, APIs, databases, search</text>
+
+  <!-- user <-> loop -->
+  <line class="line" x1="270" y1="226" x2="370" y2="226"/>
+  <text class="label" x="288" y="212">task</text>
+  <line class="line" x1="372" y1="268" x2="272" y2="268"/>
+  <text class="label" x="284" y="298">answer</text>
+
+  <!-- loop <-> LLM -->
+  <line class="line" x1="886" y1="226" x2="996" y2="226"/>
+  <text class="label" x="922" y="212">request</text>
+  <line class="line" x1="998" y1="268" x2="888" y2="268"/>
+  <text class="label" x="920" y="298">response</text>
+
+  <!-- prompt -> loop -->
+  <line class="line" x1="494" y1="352" x2="494" y2="314"/>
+  <!-- memory <-> loop -->
+  <line class="line" x1="764" y1="350" x2="764" y2="314" marker-start="url(#arrow)"/>
+  <!-- tools <-> loop -->
+  <line class="line" x1="629" y1="492" x2="629" y2="314" marker-start="url(#arrow)"/>
+
+  <!-- tools <-> environment -->
+  <line class="line" x1="886" y1="528" x2="996" y2="528"/>
+  <text class="label" x="922" y="514">call</text>
+  <line class="line" x1="998" y1="566" x2="888" y2="566"/>
+  <text class="label" x="922" y="598">result</text>
+</svg>

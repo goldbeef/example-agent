@@ -1,10 +1,10 @@
-# agent 运行时数据：长期记忆和会话历史（可能包含读过的文件内容）
+# Agent runtime data: long-term memory and session history (may contain file contents)
 .agent/
 
-# 编译产物
+# Build output
 bin/
 
-# 测试 agent 时生成的临时文件
+# Scratch files created while testing the agent
 a.txt
 b.txt
 

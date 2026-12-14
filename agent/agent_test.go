@@ -15,8 +15,8 @@ import (
 	"github.com/openai/openai-go/v3/option"
 )
 
-// TestLoop 用一个假的 Chat Completions 服务验证完整循环：
-// 第 1 次请求返回 read_file 工具调用，第 2 次请求检查工具结果已回传，然后返回最终回答。
+// TestLoop checks the full loop against a fake Chat Completions server:
+// request 1 returns a read_file tool call; request 2 checks the tool result was sent back, then returns the final answer.
 func TestLoop(t *testing.T) {
 	root := t.TempDir()
 	os.WriteFile(filepath.Join(root, "note.txt"), []byte("secret-42"), 0o644)
@@ -42,7 +42,7 @@ func TestLoop(t *testing.T) {
 			if last["role"] != "tool" || last["tool_call_id"] != "call_1" || !strings.Contains(last["content"].(string), "secret-42") {
 				t.Errorf("tool result not sent back correctly: %v", last)
 			}
-			io.WriteString(w, `{"id":"2","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"文件内容是 secret-42"}}]}`)
+			io.WriteString(w, `{"id":"2","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"The file says secret-42"}}]}`)
 		default:
 			t.Errorf("unexpected request %d", calls)
 		}
@@ -54,14 +54,14 @@ func TestLoop(t *testing.T) {
 	var used []string
 	a.OnToolCall = func(name string, _ json.RawMessage) { used = append(used, name) }
 
-	reply, err := a.Run(context.Background(), "note.txt 里写了什么？")
+	reply, err := a.Run(context.Background(), "What does note.txt say?")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if reply != "文件内容是 secret-42" || calls != 2 || len(used) != 1 || used[0] != "read_file" {
+	if reply != "The file says secret-42" || calls != 2 || len(used) != 1 || used[0] != "read_file" {
 		t.Errorf("reply=%q calls=%d used=%v", reply, calls, used)
 	}
-	// 历史：system, user, assistant(tool_calls), tool, assistant
+	// history: system, user, assistant(tool_calls), tool, assistant
 	if len(a.messages) != 5 {
 		t.Errorf("history has %d messages, want 5", len(a.messages))
 	}

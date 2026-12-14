@@ -35,7 +35,7 @@ func TestTools(t *testing.T) {
 	if out, _ := run(t, ws, "search", map[string]string{"query": "TODO"}); out != filepath.Join("src", "hello.go")+":2: // TODO: greet" {
 		t.Errorf("search = %q", out)
 	}
-	// 跳出工作区的路径会被限制在工作区内，不会读到外部文件。
+	// A path that tries to escape is clamped inside the workspace, so no outside file is read.
 	if _, err := run(t, ws, "read_file", map[string]string{"path": "../../etc/passwd"}); err == nil || !os.IsNotExist(err) {
 		t.Errorf("escape read: err = %v, want not-exist inside workspace", err)
 	}

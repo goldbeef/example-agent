@@ -29,29 +29,29 @@ func TestMemory(t *testing.T) {
 	if s, _ := m.PromptSection(); s != "" {
 		t.Errorf("empty memory should give empty prompt section, got %q", s)
 	}
-	if out := runMem(t, m, "recall", map[string]string{}); out != "长期记忆为空" {
+	if out := runMem(t, m, "recall", map[string]string{}); out != "long-term memory is empty" {
 		t.Errorf("recall empty = %q", out)
 	}
 
-	runMem(t, m, "remember", map[string]string{"fact": "用户希望注释使用中文"})
-	runMem(t, m, "remember", map[string]string{"fact": "项目使用\nGo 1.27"}) // 换行会被压成一行
-	if out := runMem(t, m, "remember", map[string]string{"fact": "用户希望注释使用中文"}); !strings.Contains(out, "已经记住") {
+	runMem(t, m, "remember", map[string]string{"fact": "The user wants code comments in English"})
+	runMem(t, m, "remember", map[string]string{"fact": "The project uses\nGo 1.27"}) // newlines collapse into one line
+	if out := runMem(t, m, "remember", map[string]string{"fact": "The user wants code comments in English"}); !strings.Contains(out, "already saved") {
 		t.Errorf("duplicate remember = %q", out)
 	}
-	if out := runMem(t, m, "remember", map[string]string{"fact": strings.Repeat("长", maxFactRunes+1)}); !strings.HasPrefix(out, "ERR") {
+	if out := runMem(t, m, "remember", map[string]string{"fact": strings.Repeat("x", maxFactRunes+1)}); !strings.HasPrefix(out, "ERR") {
 		t.Errorf("too long fact should fail, got %q", out)
 	}
 
 	mem, _ := m.Load()
-	if lines := strings.Split(mem, "\n"); len(lines) != 2 || !strings.HasSuffix(lines[1], "] 项目使用 Go 1.27") {
+	if lines := strings.Split(mem, "\n"); len(lines) != 2 || !strings.HasSuffix(lines[1], "] The project uses Go 1.27") {
 		t.Errorf("memory file = %q", mem)
 	}
-	if out := runMem(t, m, "recall", map[string]string{"query": "go"}); !strings.Contains(out, "Go 1.27") || strings.Contains(out, "注释") {
+	if out := runMem(t, m, "recall", map[string]string{"query": "go"}); !strings.Contains(out, "Go 1.27") || strings.Contains(out, "comments") {
 		t.Errorf("recall go = %q", out)
 	}
 
-	// 新会话：记忆出现在系统提示词里。
-	if s, _ := m.PromptSection(); !strings.Contains(s, "<memory>") || !strings.Contains(s, "用户希望注释使用中文") {
+	// A new session: the memories appear in the system prompt.
+	if s, _ := m.PromptSection(); !strings.Contains(s, "<memory>") || !strings.Contains(s, "The user wants code comments in English") {
 		t.Errorf("prompt section = %q", s)
 	}
 }

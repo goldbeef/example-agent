@@ -1,0 +1,12 @@
+# agent 运行时数据：长期记忆和会话历史（可能包含读过的文件内容）
+.agent/
+
+# 编译产物
+bin/
+
+# 测试 agent 时生成的临时文件
+a.txt
+b.txt
+
+# macOS
+.DS_Store

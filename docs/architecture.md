@@ -128,6 +128,7 @@ example-agent/
 │   ├── prompt.go       # System prompt
 │   ├── memory.go       # Long-term memory: remember / recall tools + loading at startup
 │   ├── session.go      # Session persistence: -c resumes the last conversation
+│   ├── context.go      # Context management: elide old tool outputs, summarize old turns
 │   └── *_test.go       # Tests (a fake server stands in for the model)
 └── go.mod              # Depends on github.com/openai/openai-go/v3
 ```
@@ -138,7 +139,7 @@ Learning path (✅ = done):
 2. ✅ Safety: `write_file` asks the user first; only the workspace directory is accessible.
 3. ✅ Multi-turn and memory: history is kept; key facts go into `.agent/memory.md`; sessions can be resumed.
 4. ✅ Multiple models: `LLM_BASE_URL` switches between cloud models and local Ollama.
-5. Context management: truncate or summarize the history when it gets too long.
+5. ✅ Context management: over 75% of the token budget, old tool outputs are elided first, then old turns are summarized.
 6. Evaluation: compare models and prompts on a fixed set of tasks.
 
 See the [README](../README.md) and the [implementation notes](implementation.md) for how to run it, configuration and implementation details.

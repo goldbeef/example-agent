@@ -176,6 +176,42 @@ Design choices:
 
 Trade-off: a summary loses detail. The agent may need to re-read a file it read earlier, which is cheaper than overflowing the context.
 
+### Design rationale
+
+**Goals**, in order:
+
+1. Never send a request that breaks the API's rules (for example, a tool result without its tool call).
+2. Keep what the model needs to continue: the user's goal and decisions, what was done, the current turn.
+3. Spend as little as possible on compaction itself.
+4. Work with every compatible service (OpenAI, DeepSeek, Ollama…), not only one vendor's features.
+
+**Options considered:**
+
+| Option | How it works | Why (not) |
+| --- | --- | --- |
+| Do nothing | Let the history grow | Fails once the window is full; Ollama even truncates silently |
+| Sliding window | Drop the oldest messages | Simple, but forgets the original goal and decisions, and can split a tool call from its result |
+| Server-side state | Responses API `previous_response_id` | Only OpenAI; still billed for all earlier input tokens; history is no longer under our control |
+| Retrieval over history | Embed old messages, fetch relevant ones per turn | Needs an embedding model and a store; too heavy for a learning project |
+| **Elide old tool outputs** | Replace outputs the model already used with a placeholder | ✅ Free, and tool outputs are usually most of the size |
+| **Summarize old turns** | The model condenses old turns into one message | ✅ Keeps goals and facts; costs one extra call, only when needed |
+
+The chosen design runs the cheap step first and the expensive step only if the cheap one is not enough. Claude Code and similar agents work the same way: clear old tool results first, compact with a summary later.
+
+**Why these numbers** (constants at the top of `context.go`, easy to tune):
+
+| Value | Why |
+| --- | --- |
+| Trigger at 75% of the budget | Leaves room for the model's reply and the next tool result before the hard limit |
+| Default budget 32000 tokens | Far below what large cloud models allow, to keep cost per turn low; raise it for long tasks |
+| Keep the last 2 user turns | The current turn plus the previous one covers most "as I said above" references |
+| Keep the 3 most recent tool outputs | The model often edits the file it just read; those must stay verbatim |
+| Elide only outputs over 500 characters | Short outputs ("wrote a.txt (12 bytes)") cost little and say a lot |
+| Tool outputs truncated to 2000 characters for the summarizer | The summary needs the gist, not whole files; keeps the summary call cheap |
+| About 3 bytes of JSON per token | Errs on the high side for both English (≈4) and Chinese (≈3), so compaction fires early rather than late; the API's real `usage` corrects it every turn |
+
+**Why the summary is a `user` message.** The system prompt is rebuilt on every start and is not saved, so a summary there would vanish on `-c`. An `assistant` message would put words in the model's mouth. A `user` message marked as an automatic summary is honest about where it came from and is saved with the session.
+
 ## Known limitations
 
 - A symlink inside the workspace that points outside it lets the model read files outside the workspace.

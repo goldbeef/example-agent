@@ -53,7 +53,7 @@ Things to try:
 - "Add comments to main.go"
 - "Remember: always write code comments in English"
 
-Type `exit` to quit.
+Press Ctrl+C to stop the current task (the session carries on). Type `exit`, or press Ctrl+C at the prompt, to quit.
 
 ## Configuration
 
@@ -126,14 +126,13 @@ go test ./...
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task.
 
 To do, by priority:
 
-1. Ctrl+C cancels only the current task instead of quitting
-2. `edit_file`: change part of a file
-3. `run_command`: run commands such as `go test`
-4. A planning tool
-5. Observability: token usage, logs
-6. Evaluation (evals)
-7. Security fixes: symlink escape, confirmation for memory writes
+1. `edit_file`: change part of a file
+2. `run_command`: run commands such as `go test`
+3. A planning tool
+4. Observability: token usage, logs
+5. Evaluation (evals)
+6. Security fixes: symlink escape, confirmation for memory writes

@@ -22,6 +22,7 @@ example-agent/
 │   ├── memory_test.go  # Long-term memory tests
 │   ├── session_test.go # Session persistence tests
 │   ├── context_test.go # Context management tests
+│   ├── cancel_test.go  # Ctrl+C cancellation tests
 │   └── agent_test.go   # Full loop against a fake Chat Completions server
 └── docs/
 ```
@@ -106,6 +107,31 @@ Details:
 - **Usage in a stream.** Streams carry no token usage unless asked: the request sets `stream_options.include_usage`, and the last chunk then reports `prompt_tokens` for context management. A service that ignores the option just leaves usage empty, and the agent falls back to its own estimate.
 - **Text before a tool call.** A model may write "Let me read that file" and then call a tool. That text is printed as it streams; when the tool call is shown, the CLI ends the line and forgets it, so only the final answer is matched against `Run`'s return value.
 - **No double printing.** `Run` still returns the full reply. The CLI remembers what it streamed during the last model call and prints only what was not shown, such as the "[output hit the length limit]" note.
+
+## Ctrl+C: cancel the task, not the program
+
+**Problem.** Ctrl+C kills the whole program. If the model goes off in the wrong direction, or a reply is too long, the only way to stop it also ends the session.
+
+**Goals:** Ctrl+C during a task stops that task and returns to the prompt; Ctrl+C at the prompt still quits; the history stays valid, so the conversation can carry on; the model knows the task was interrupted.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Ignore SIGINT entirely | Then nothing can stop a runaway task, and quitting needs `exit` |
+| Cancel, then roll back the history to before the task (as on errors) | The model would forget files it already changed in that task, and the user would have to repeat the question |
+| **Cancel through `context`, keep the finished part of the task** | ✅ Go's standard way to stop work in progress; the SDK aborts the HTTP request (including a stream) as soon as the context is cancelled |
+
+**How it works.**
+
+- `main.go` catches SIGINT with `signal.Notify`. Each task runs with its own `context.WithCancel`. A goroutine receives the signal: if a task is running it calls that task's cancel function; at the prompt it exits as before (the session was already saved after the last turn).
+- `Run` checks the context before each tool call and stops on cancellation. A cancelled model call (normal or streamed) returns an error immediately.
+- On cancellation `Run` does not roll back. It repairs the history and keeps it:
+  1. If the last assistant message asked for tools whose results are missing, each gets a tool result "cancelled by the user". The API rejects a tool call without a result.
+  2. It appends an assistant message "[Interrupted by the user before the task was finished.]". The history then ends cleanly, and next turn the model knows what happened.
+- `Run` returns `context.Canceled`. The CLI prints "interrupted" and saves the session as usual.
+
+**Limits.** A write confirmation is a blocking read from the terminal: Ctrl+C during it marks the task cancelled, but the prompt waits for Enter (the answer is ignored and the task stops). Tool calls are not cancelled mid-way; they are local file operations and finish in milliseconds.
 
 ## Trade-offs for portability
 

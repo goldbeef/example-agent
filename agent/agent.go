@@ -68,6 +68,9 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		// 1. Call the model with the tool definitions and the full history (streamed if OnText is set).
 		resp, err := a.complete(ctx)
 		if err != nil {
+			if ctx.Err() != nil { // cancelled by the user: keep what was done, see interrupt
+				return "", a.interrupt(ctx.Err())
+			}
 			a.messages = a.messages[:checkpoint]
 			return "", err
 		}
@@ -98,10 +101,41 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 
 		// 5. Run each tool call. Each result is its own role: tool message, matched by tool_call_id.
 		for _, tc := range msg.ToolCalls {
-			a.messages = append(a.messages, openai.ToolMessage(a.runTool(tc), tc.ID))
+			if ctx.Err() != nil {
+				return "", a.interrupt(ctx.Err())
+			}
+			a.messages = append(a.messages, openai.ToolMessage(a.runTool(ctx, tc), tc.ID))
 		}
 	}
 	return "", fmt.Errorf("exceeded the maximum of %d turns; task not finished", a.MaxTurns)
+}
+
+// interruptedNote ends the history of a task the user cancelled, so the model knows what happened.
+const interruptedNote = "[Interrupted by the user before the task was finished.]"
+
+// interrupt is called when the user cancels a task. Instead of rolling back, it keeps the finished
+// part of the task and repairs the history so it stays valid: any tool call without a result gets
+// a "cancelled" result (the API rejects a tool call without one), then a closing assistant note.
+func (a *Agent) interrupt(err error) error {
+	answered := map[string]bool{}
+	for i := len(a.messages) - 1; i >= 1; i-- {
+		info := inspect(a.messages[i])
+		if info.Role == "tool" {
+			answered[info.ToolCallID] = true
+			continue
+		}
+		if info.Role == "assistant" {
+			for _, id := range info.CallIDs {
+				if !answered[id] {
+					a.messages = append(a.messages, openai.ToolMessage("cancelled by the user", id))
+				}
+			}
+		}
+		break
+	}
+	a.messages = append(a.messages, openai.AssistantMessage(interruptedNote))
+	a.lastPromptTokens = 0
+	return err
 }
 
 // complete makes one model call. With OnText set it streams and shows text as it arrives;
@@ -141,7 +175,7 @@ func (a *Agent) complete(ctx context.Context) (*openai.ChatCompletion, error) {
 }
 
 // runTool runs one tool call. On failure the error goes into the result text so the model can adjust.
-func (a *Agent) runTool(tc openai.ChatCompletionMessageToolCallUnion) string {
+func (a *Agent) runTool(ctx context.Context, tc openai.ChatCompletionMessageToolCallUnion) string {
 	if tc.Type != "function" {
 		return fmt.Sprintf("error: unsupported tool type %q", tc.Type)
 	}
@@ -149,20 +183,25 @@ func (a *Agent) runTool(tc openai.ChatCompletionMessageToolCallUnion) string {
 	if a.OnToolCall != nil {
 		a.OnToolCall(name, input)
 	}
-	out, err := a.callTool(name, input)
+	out, err := a.callTool(ctx, name, input)
 	if err != nil {
 		return "error: " + err.Error()
 	}
 	return out
 }
 
-func (a *Agent) callTool(name string, input json.RawMessage) (string, error) {
+func (a *Agent) callTool(ctx context.Context, name string, input json.RawMessage) (string, error) {
 	tool, ok := a.tools[name]
 	if !ok {
 		return "", fmt.Errorf("unknown tool %q", name)
 	}
-	if tool.NeedsConfirm && (a.Confirm == nil || !a.Confirm(name, input)) {
-		return "", fmt.Errorf("the user rejected this %s call", name)
+	if tool.NeedsConfirm {
+		if a.Confirm == nil || !a.Confirm(name, input) {
+			return "", fmt.Errorf("the user rejected this %s call", name)
+		}
+		if ctx.Err() != nil { // Ctrl+C while the confirmation prompt was open: don't write
+			return "", errors.New("cancelled by the user")
+		}
 	}
 	return tool.Run(input)
 }

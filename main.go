@@ -17,12 +17,15 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/openai/openai-go/v3"
 	"github.com/openai/openai-go/v3/option"
@@ -130,6 +133,26 @@ func main() {
 	if *resume {
 		printRecent(a.Transcript(), 6)
 	}
+	// Ctrl+C: while a task runs, cancel just that task; at the prompt, quit as before.
+	// (The session is saved after every turn, so quitting at the prompt loses nothing.)
+	var mu sync.Mutex
+	var cancelTask context.CancelFunc
+	sigs := make(chan os.Signal, 1)
+	signal.Notify(sigs, os.Interrupt)
+	go func() {
+		for range sigs {
+			mu.Lock()
+			cancel := cancelTask
+			mu.Unlock()
+			if cancel == nil {
+				fmt.Println()
+				os.Exit(0)
+			}
+			fmt.Print("\n  ⏹️  cancelling… (press Enter if a confirmation prompt is open)\n")
+			cancel()
+		}
+	}()
+
 	for {
 		fmt.Print("\n> ")
 		input, ok := readLine()
@@ -140,8 +163,18 @@ func main() {
 			continue
 		}
 		streamed.Reset()
-		reply, err := a.Run(context.Background(), input)
+		ctx, cancel := context.WithCancel(context.Background())
+		mu.Lock()
+		cancelTask = cancel
+		mu.Unlock()
+		reply, err := a.Run(ctx, input)
+		mu.Lock()
+		cancelTask = nil
+		mu.Unlock()
+		cancel()
 		switch {
+		case errors.Is(err, context.Canceled):
+			fmt.Println("\n  interrupted; the task stopped. Ask something else, or tell it to continue.")
 		case err != nil:
 			if streamed.Len() > 0 {
 				fmt.Println()

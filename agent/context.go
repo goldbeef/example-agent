@@ -74,7 +74,7 @@ func (a *Agent) compact(ctx context.Context) int {
 	if roughTokens(a.messages) > threshold {
 		// Step 2: summarize old turns.
 		n, err := a.summarize(ctx)
-		if err != nil && a.OnCompact != nil {
+		if err != nil && ctx.Err() == nil && a.OnCompact != nil {
 			a.OnCompact(fmt.Sprintf("summarizing failed, continuing without it: %v", err))
 		}
 		removed = n
@@ -183,6 +183,7 @@ type msgInfo struct {
 	Text       string
 	ToolCallID string
 	Calls      []string // "name arguments" for each tool call of an assistant message
+	CallIDs    []string // the id of each tool call
 }
 
 // inspect reads a message through JSON, which works for every SDK union variant
@@ -197,6 +198,7 @@ func inspect(m openai.ChatCompletionMessageParamUnion) msgInfo {
 		Content    json.RawMessage `json:"content"`
 		ToolCallID string          `json:"tool_call_id"`
 		ToolCalls  []struct {
+			ID       string                           `json:"id"`
 			Function struct{ Name, Arguments string } `json:"function"`
 		} `json:"tool_calls"`
 	}
@@ -206,6 +208,7 @@ func inspect(m openai.ChatCompletionMessageParamUnion) msgInfo {
 	info := msgInfo{Role: msg.Role, Text: contentText(msg.Content), ToolCallID: msg.ToolCallID}
 	for _, tc := range msg.ToolCalls {
 		info.Calls = append(info.Calls, tc.Function.Name+" "+tc.Function.Arguments)
+		info.CallIDs = append(info.CallIDs, tc.ID)
 	}
 	return info
 }

@@ -56,3 +56,12 @@ func TestMemory(t *testing.T) {
 		t.Errorf("prompt section = %q", s)
 	}
 }
+
+// TestRememberNeedsConfirm: a saved fact reaches every future session, so the user must approve it.
+func TestRememberNeedsConfirm(t *testing.T) {
+	for _, tool := range (Memory{Path: "unused"}).Tools() {
+		if want := tool.Def.Name == "remember"; tool.NeedsConfirm != want {
+			t.Errorf("%s: NeedsConfirm = %v, want %v", tool.Def.Name, tool.NeedsConfirm, want)
+		}
+	}
+}

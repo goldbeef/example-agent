@@ -36,17 +36,53 @@ type Workspace struct {
 	Root string
 }
 
-// resolve turns a path from the model into an absolute path and rejects paths that escape the workspace.
+// resolve turns a path from the model into an absolute path and rejects paths that escape the workspace,
+// both as text (../..) and through symlinks (a link inside the workspace pointing outside it).
 func (w Workspace) resolve(p string) (string, error) {
 	if p == "" {
 		p = "."
 	}
 	abs := filepath.Join(w.Root, filepath.Clean("/"+p))
-	rel, err := filepath.Rel(w.Root, abs)
-	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+	if !within(w.Root, abs) {
 		return "", fmt.Errorf("path %q is outside the workspace", p)
 	}
+	// The text check is not enough: follow symlinks and check where the path really leads.
+	realRoot, err := filepath.EvalSymlinks(w.Root)
+	if err != nil {
+		return "", err
+	}
+	real, err := realPath(abs)
+	if err != nil {
+		return "", fmt.Errorf("path %q: %w", p, err)
+	}
+	if !within(realRoot, real) {
+		return "", fmt.Errorf("path %q leads outside the workspace through a symlink", p)
+	}
 	return abs, nil
+}
+
+// within reports whether path is root or inside it.
+func within(root, path string) bool {
+	rel, err := filepath.Rel(root, path)
+	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+}
+
+// realPath resolves the symlinks in p. Parts that don't exist yet (a file about to be created)
+// are kept as they are. A dangling symlink is refused: writing through it would create its target.
+func realPath(p string) (string, error) {
+	rest := ""
+	for cur := p; ; cur = filepath.Dir(cur) {
+		if real, err := filepath.EvalSymlinks(cur); err == nil {
+			return filepath.Join(real, rest), nil
+		}
+		if _, err := os.Lstat(cur); err == nil {
+			return "", errors.New("it is a symlink to something that does not exist")
+		}
+		if parent := filepath.Dir(cur); parent == cur {
+			return p, nil
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+	}
 }
 
 // schema is a small helper for building a JSON Schema.
@@ -199,11 +235,23 @@ func (w Workspace) search(_ context.Context, raw json.RawMessage) (string, error
 	if err != nil {
 		return "", err
 	}
+	// Walk the real paths: WalkDir does not descend into a root that is itself a symlink
+	// (the workspace may be reached through one, like /tmp on macOS). resolve already checked both.
+	if root, err = filepath.EvalSymlinks(root); err != nil {
+		return "", err
+	}
+	realWs, err := filepath.EvalSymlinks(w.Root)
+	if err != nil {
+		return "", err
+	}
 	var hits []string
 	errStop := errors.New("stop")
 	walkErr := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil // skip directories we cannot read
+		}
+		if d.Type()&fs.ModeSymlink != 0 {
+			return nil // don't follow symlinks: they may lead outside the workspace
 		}
 		if d.IsDir() {
 			if n := d.Name(); n != "." && strings.HasPrefix(n, ".") {
@@ -219,7 +267,7 @@ func (w Workspace) search(_ context.Context, raw json.RawMessage) (string, error
 			return nil
 		}
 		defer f.Close()
-		rel, _ := filepath.Rel(w.Root, p)
+		rel, _ := filepath.Rel(realWs, p)
 		sc := bufio.NewScanner(f)
 		for line := 1; sc.Scan(); line++ {
 			if strings.Contains(sc.Text(), in.Query) {

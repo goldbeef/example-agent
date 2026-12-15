@@ -46,11 +46,14 @@ func (m Memory) Tools() []Tool {
 	return []Tool{
 		{
 			Def: tool("remember",
-				"Save a fact worth keeping to long-term memory; it is still available next time the agent starts. "+
+				"Save a fact worth keeping to long-term memory; it is still available next time the agent starts. The user is asked to confirm first. "+
 					"Good to save: things the user explicitly asks you to remember, the user's preferences, project conventions. "+
 					"Do not save: temporary details about the current task, file contents, or secrets such as passwords and keys.",
 				schema(map[string]any{"fact": str("The fact in one sentence, e.g.: The user wants code comments in English")}, "fact")),
 			Run: m.remember,
+			// A saved fact reaches every future session's system prompt, so a fact planted by text in a
+			// file (prompt injection) would persist. Like writes, it needs the user's yes.
+			NeedsConfirm: true,
 		},
 		{
 			Def: tool("recall",

@@ -119,7 +119,12 @@ func main() {
 		fmt.Printf("  🔧 %s %s\n", name, truncate(string(input), 120))
 	}
 	a.Confirm = func(name string, input json.RawMessage) bool {
-		if name == "run_command" {
+		if name == "remember" {
+			var in struct{ Fact string }
+			_ = json.Unmarshal(input, &in)
+			fmt.Printf("  ⚠️  the agent wants to save this to long-term memory (used in every future session):\n    %s\n  Allow? [y/N] ",
+				truncate(in.Fact, 400))
+		} else if name == "run_command" {
 			var in agent.CommandInput
 			_ = json.Unmarshal(input, &in)
 			fmt.Printf("  ⚠️  the agent wants to run a command in the workspace:\n    $ %s\n  Allow? [y/N] ",

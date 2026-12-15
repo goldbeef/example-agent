@@ -140,6 +140,6 @@ Learning path (✅ = done):
 3. ✅ Multi-turn and memory: history is kept; key facts go into `.agent/memory.md`; sessions can be resumed.
 4. ✅ Multiple models: `LLM_BASE_URL` switches between cloud models and local Ollama.
 5. ✅ Context management: over 75% of the token budget, old tool outputs are elided first, then old turns are summarized.
-6. Evaluation: compare models and prompts on a fixed set of tasks.
+6. ✅ Evaluation: `go run ./cmd/eval` grades the agent on a fixed set of tasks.
 
 See the [README](../README.md) and the [implementation notes](implementation.md) for how to run it, configuration and implementation details.

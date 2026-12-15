@@ -90,3 +90,68 @@ func TestEditFile(t *testing.T) {
 		t.Error("editing a missing file should fail")
 	}
 }
+
+// TestSymlinkEscape: symlinks inside the workspace must not lead the tools outside it.
+func TestSymlinkEscape(t *testing.T) {
+	base := t.TempDir()
+	outside := filepath.Join(base, "outside")
+	root := filepath.Join(base, "ws")
+	os.MkdirAll(outside, 0o755)
+	os.MkdirAll(root, 0o755)
+	os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("SECRET-123"), 0o644)
+	os.WriteFile(filepath.Join(root, "real.txt"), []byte("inside"), 0o644)
+	os.Symlink(filepath.Join(outside, "secret.txt"), filepath.Join(root, "leak.txt"))     // file link out
+	os.Symlink(outside, filepath.Join(root, "linkdir"))                                   // directory link out
+	os.Symlink(filepath.Join(outside, "notyet.txt"), filepath.Join(root, "dangling.txt")) // dangling link out
+	os.Symlink(filepath.Join(root, "real.txt"), filepath.Join(root, "alias.txt"))         // link that stays inside
+	ws := Workspace{Root: root}
+
+	for _, c := range []struct {
+		tool string
+		in   map[string]string
+	}{
+		{"read_file", map[string]string{"path": "leak.txt"}},
+		{"read_file", map[string]string{"path": "linkdir/secret.txt"}},
+		{"list_files", map[string]string{"path": "linkdir"}},
+		{"write_file", map[string]string{"path": "linkdir/planted.txt", "content": "x"}},
+		{"write_file", map[string]string{"path": "dangling.txt", "content": "x"}},
+		{"edit_file", map[string]string{"path": "leak.txt", "old_text": "SECRET", "new_text": "x"}},
+		{"search", map[string]string{"query": "SECRET", "path": "linkdir"}},
+	} {
+		out, err := run(t, ws, c.tool, c.in)
+		if err == nil {
+			t.Errorf("%s %v: allowed, got %q", c.tool, c.in, out)
+		}
+	}
+	for _, f := range []string{"planted.txt", "notyet.txt"} {
+		if _, err := os.Stat(filepath.Join(outside, f)); err == nil {
+			t.Errorf("%s was created outside the workspace", f)
+		}
+	}
+	if data, _ := os.ReadFile(filepath.Join(outside, "secret.txt")); string(data) != "SECRET-123" {
+		t.Error("the outside file was modified")
+	}
+	// Searching the whole workspace skips the links instead of following them.
+	if out, err := run(t, ws, "search", map[string]string{"query": "SECRET"}); err != nil || out != "no matching lines" {
+		t.Errorf("search followed a link: %q %v", out, err)
+	}
+
+	// Links that stay inside still work, and new files in real directories can be created.
+	if out, err := run(t, ws, "read_file", map[string]string{"path": "alias.txt"}); err != nil || out != "inside" {
+		t.Errorf("inside link: %q %v", out, err)
+	}
+	if _, err := run(t, ws, "write_file", map[string]string{"path": "sub/dir/new.txt", "content": "ok"}); err != nil {
+		t.Errorf("new file in new directory: %v", err)
+	}
+
+	// The workspace root may itself be reached through a symlink (like /tmp on macOS).
+	linkedRoot := filepath.Join(base, "ws-link")
+	os.Symlink(root, linkedRoot)
+	lws := Workspace{Root: linkedRoot}
+	if out, err := run(t, lws, "read_file", map[string]string{"path": "real.txt"}); err != nil || out != "inside" {
+		t.Errorf("linked root read: %q %v", out, err)
+	}
+	if out, _ := run(t, lws, "search", map[string]string{"query": "inside"}); !strings.Contains(out, "real.txt") {
+		t.Errorf("linked root search: %q", out)
+	}
+}

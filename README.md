@@ -10,7 +10,7 @@ A command-line AI agent written in Go, built to learn agent development. Ask it 
   - Short-term: the history of the current conversation, compacted automatically when it gets too long.
   - Long-term: facts the model saves and looks up with `remember` / `recall`, kept across sessions.
   - Session resume: `-c` continues the last conversation.
-- **Safety**: file tools only reach files inside the workspace; every write and every command needs your confirmation.
+- **Safety**: file tools only reach files inside the workspace (symlinks pointing outside are refused); every write, every command and every long-term memory needs your confirmation.
 
 ## Quick start
 
@@ -87,7 +87,7 @@ URLs and model names change; check each provider's docs. The model must support 
 | `edit_file` | Replaces one exact, unique piece of text in a file; the confirmation shows only the change | **Yes** |
 | `run_command` | Runs a shell command in the workspace (e.g. `go test ./...`); 60s timeout, API keys removed from its environment | **Yes, every command** |
 | `update_plan` | Writes the task's step list, shown as a checklist that updates as the agent works | No |
-| `remember` | Saves a long-term memory | No |
+| `remember` | Saves a long-term memory | **Yes** |
 | `recall` | Looks up long-term memory | No |
 
 ## Where data is stored
@@ -149,8 +149,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes).
 
-To do, by priority:
-
-1. Security fixes: symlink escape, confirmation for memory writes
+Ideas for later: a `forget` tool for long-term memory, multiple saved sessions, running commands in a sandbox, more eval cases.

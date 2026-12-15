@@ -127,6 +127,24 @@ Try it: say "Remember: always write code comments in English", `exit`, start aga
 - `-c` reads the history back and places it after the **current** system prompt, so prompt changes and new long-term memories take effect. The last few messages are shown so you can see where you left off.
 - Session persistence keeps the full conversation (for finishing an unfinished task); long-term memory keeps distilled facts (for preferences across tasks). The two are independent.
 
+### What's inside `session.json`
+
+`session.json` is a JSON array of Chat Completions messages. It uses three roles:
+
+| role | What it is |
+| --- | --- |
+| `user` | What you typed |
+| `assistant` | The model's reply. Either a request to call tools (it carries `tool_calls`) or a final answer (it carries `content`) |
+| `tool` | The result of running one tool, matched to its call by `tool_call_id` |
+
+Each turn follows the same pattern. A task that needs several tool calls repeats the middle pair until the model gives its answer:
+
+```
+user → assistant(tool_calls) → tool → … → assistant(answer)
+```
+
+A fourth role, `system` (the system prompt), is deliberately **not** saved. On `-c`, the history is placed after the current system prompt plus the latest long-term memory. So the model actually receives `system` + every message in the file.
+
 ## Known limitations
 
 - A symlink inside the workspace that points outside it lets the model read files outside the workspace.

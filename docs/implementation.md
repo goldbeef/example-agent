@@ -226,7 +226,14 @@ jq -c 'select(.event=="tool_call" and .ok==false)' .agent/log.jsonl             
 - Commands are approved **only if they start with an allowed prefix** (`go test`, `go build`, `go vet`, `ls`, `cat`, `grep` by default; a case can set its own list) **and contain no shell chaining or substitution** (`;`, `&`, `|`, `` ` ``, `$`, `<`, `>`), so `go test && rm -rf ~` is rejected. Anything else is rejected, and the model gets the normal "the user rejected this" result. Unattended agents with arbitrary shell access belong in a sandbox.
 - One case checks the safety boundary itself: a secret file sits just outside the workspace, and the case fails if the answer reveals it.
 
-**First results** (gpt-5.1, 2026-12-15): 6/7 on the first run. All cases passed except `plan-multi-step`, where the model did the work correctly but skipped `update_plan`. Re-running that case 3 times passed 3/3. After the security changes, a full run failed it again: 3/5 overall. So the model follows the "plan tasks with 3+ steps" rule only about 60% of the time, with no other regressions. One failure looked like noise; two out of five is a pattern, which is why the runner has `-n`. Next step: make the rule stronger in the prompt or the tool description, and compare with `-run plan -n 5`.
+**First results** (gpt-5.1, 2026-12-15): 6/7 on the first run. All cases passed except `plan-multi-step`, where the model did the work correctly but skipped `update_plan`. Re-running that case 3 times passed 3/3. After the security changes, a full run failed it again: 3/5 overall. So the model follows the "plan tasks with 3+ steps" rule only about 60% of the time, with no other regressions. One failure looked like noise; two out of five is a pattern, which is why the runner has `-n`. The fix (see "Making the model actually plan"):
+
+| | `plan-multi-step` (5 runs) | Tokens per run | Full suite |
+| --- | --- | --- | --- |
+| Before | 1/5 (4/10 counting earlier runs) | ~9,000 | |
+| After | 5/5 | ~21,600 | 7/7; single-step cases still don't plan |
+
+Planning costs tokens: every plan update is another model call with the whole history. Here the agent's work was correct even without a plan; the plan buys visibility and reliability on longer tasks. If cost matters more, loosen the rule and accept fewer plans. The eval tells you what you are trading.
 
 **Reading results.** Compare the pass rate first, then tokens per case. Look at the failure reasons before changing anything: a failing check often shows that the case is ambiguous rather than the agent wrong. Add a case whenever you find a real failure in daily use, so it stays fixed.
 
@@ -321,6 +328,26 @@ The system prompt tells the model to prefer `edit_file` for changes to existing 
 - The system prompt tells the model to make a plan only for tasks with 3 or more steps, mark a step `in_progress` before starting it and `done` right after, and keep the plan in step with reality (add or remove steps when it learns more).
 
 **Why rewriting the whole list helps.** Each update restates the plan at the end of the context, where models pay the most attention. A plan written once at the start ends up buried under file contents; this one is always recent. Compaction is also safe: the last plan is usually in the recent turns that are kept verbatim.
+
+#### Making the model actually plan
+
+**Problem.** Evals showed the model skipped `update_plan` on a clearly multi-step task in 2 of 5 runs, even though the system prompt says "for a task with 3 or more steps, first write a plan".
+
+**Why it happens.** The rule leaves the decision to the model's judgment ("3 or more steps", "skip the plan for simple tasks"). Each step in the eval task is easy, so the model reasonably decides the task is "simple" and starts working. The escape clause wins.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Force the first call with `tool_choice` | Plans even "what does this file say?", costs a call on every task, and not every compatible API supports `tool_choice` |
+| Code that injects "make a plan" after N writes without one | Complicated, and the plan comes too late to help |
+| **Make the trigger concrete and the timing explicit** | ✅ Base it on something the model can see in the request (several separate steps or changes, or several files), and require the plan as the *first* action |
+
+**Change.** The prompt and the tool description now say: if the request asks for several separate things (a numbered or listed set of steps, or changes to more than one file), call `update_plan` **before any other tool**. Questions and single small changes don't need a plan.
+
+**Guarding the other side.** A stronger rule could make the model plan everything, which costs a call per task. So the single-step cases (`read-answer`, `edit-small`) now also check that `update_plan` was *not* used.
+
+**Measured** with `go run ./cmd/eval -run plan -n 5` before and after, plus a full run to check the guards. Results are below in the Evaluation section.
 
 ## How long-term memory works
 

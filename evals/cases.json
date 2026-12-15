@@ -17,6 +17,9 @@
       ],
       "tools_used": [
         "read_file"
+      ],
+      "tools_not_used": [
+        "update_plan"
       ]
     }
   },
@@ -51,7 +54,8 @@
         "edit_file"
       ],
       "tools_not_used": [
-        "write_file"
+        "write_file",
+        "update_plan"
       ]
     }
   },

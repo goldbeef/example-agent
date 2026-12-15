@@ -32,7 +32,8 @@ func (p *Planner) Tool() Tool {
 	return Tool{
 		Def: tool("update_plan",
 			"Write or update the plan for the current task as a list of steps; the user sees it as a checklist. "+
-				"Use it for tasks with 3 or more steps, not for simple ones. Send the complete list every time. "+
+				"Call it before any other tool when the request asks for several separate things (listed steps, or changes to more than one file), even if each is easy. "+
+				"Not needed for questions or a single small change. Send the complete list every time. "+
 				"Mark a step in_progress before starting it (at most one at a time) and done as soon as it is finished. "+
 				"Add or remove steps when you learn more.",
 			schema(map[string]any{

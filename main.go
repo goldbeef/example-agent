@@ -6,6 +6,7 @@
 //	LLM_API_KEY   API key; falls back to OPENAI_API_KEY if unset
 //	LLM_MODEL     model name, default gpt-5.1
 //	LLM_CONTEXT_TOKENS  token budget for the history, default 32000 (compacted at 75%)
+//	LLM_PRICE_INPUT, LLM_PRICE_OUTPUT, LLM_PRICE_CACHED  optional, USD per million tokens, to show cost
 //
 // Usage:
 //
@@ -76,6 +77,21 @@ func main() {
 	a.ContextLimit = contextTokens
 	a.OnCompact = func(note string) { fmt.Println("  🗜️  " + note) }
 
+	// Observability: every event goes to .agent/log.jsonl; a usage line is printed after each task.
+	logPath := filepath.Join(root, ".agent", "log.jsonl")
+	logFn, closeLog, err := agent.JSONLLogger(logPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "failed to open the log:", err)
+		os.Exit(1)
+	}
+	defer closeLog()
+	a.Log = logFn
+	prices, err := loadPrices()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
 	stdin := bufio.NewReader(os.Stdin)
 	readLine := func() (string, bool) {
 		line, err := stdin.ReadString('\n')
@@ -142,8 +158,8 @@ func main() {
 		}
 	}
 
-	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\n  Context:   %d-token budget\nType a task, or exit to quit.\n",
-		root, model, baseURL, memInfo, sessionInfo, contextTokens)
+	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\n  Context:   %d-token budget\n  Log:       %s\nType a task, or exit to quit.\n",
+		root, model, baseURL, memInfo, sessionInfo, contextTokens, logPath)
 	if *resume {
 		printRecent(a.Transcript(), 6)
 	}
@@ -199,11 +215,67 @@ func main() {
 		default:
 			fmt.Println("\n" + reply)
 		}
+		if a.TaskUsage.Calls > 0 {
+			fmt.Println(usageLine(a.TaskUsage, a.SessionUsage, prices))
+		}
 		// Save after every turn, so Ctrl+C or a crash loses at most the turn in progress.
 		if err := a.SaveSession(sessionPath); err != nil {
 			fmt.Println("failed to save session:", err)
 		}
 	}
+}
+
+// prices are USD per million tokens; zero means not configured.
+type prices struct{ input, cached, output float64 }
+
+// loadPrices reads LLM_PRICE_INPUT / LLM_PRICE_OUTPUT / LLM_PRICE_CACHED. There is no built-in
+// price table on purpose: prices differ per model and change over time.
+func loadPrices() (prices, error) {
+	var p prices
+	for _, v := range []struct {
+		name string
+		dst  *float64
+	}{{"LLM_PRICE_INPUT", &p.input}, {"LLM_PRICE_OUTPUT", &p.output}, {"LLM_PRICE_CACHED", &p.cached}} {
+		if s := os.Getenv(v.name); s != "" {
+			f, err := strconv.ParseFloat(s, 64)
+			if err != nil || f < 0 {
+				return p, fmt.Errorf("%s must be a non-negative number (USD per million tokens), got %q", v.name, s)
+			}
+			*v.dst = f
+		}
+	}
+	if p.cached == 0 {
+		p.cached = p.input // no cache discount configured
+	}
+	return p, nil
+}
+
+// usageLine summarizes one task's token usage, e.g.
+// "📊 3 model calls · 5,210 in (3,840 cached) · 412 out · ~$0.0109 · session: 18,034 tokens".
+func usageLine(task, session agent.Usage, p prices) string {
+	calls := "call"
+	if task.Calls != 1 {
+		calls = "calls"
+	}
+	line := fmt.Sprintf("  📊 %d model %s · %s in", task.Calls, calls, commas(task.Input))
+	if task.Cached > 0 {
+		line += fmt.Sprintf(" (%s cached)", commas(task.Cached))
+	}
+	line += fmt.Sprintf(" · %s out", commas(task.Output))
+	if p.input > 0 || p.output > 0 {
+		cost := (float64(task.Input-task.Cached)*p.input + float64(task.Cached)*p.cached + float64(task.Output)*p.output) / 1e6
+		line += fmt.Sprintf(" · ~$%.4f", cost)
+	}
+	return line + fmt.Sprintf(" · session: %s tokens", commas(session.Total()))
+}
+
+// commas formats 12345 as "12,345".
+func commas(n int) string {
+	s := strconv.Itoa(n)
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
 }
 
 // printPlan shows the agent's plan as a checklist each time it changes.

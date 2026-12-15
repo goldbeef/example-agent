@@ -19,6 +19,7 @@ example-agent/
 │   ├── plan.go         # update_plan: the task checklist
 │   ├── session.go      # Session persistence: save / restore the history
 │   ├── context.go      # Context management: keep the history within a token budget
+│   ├── observe.go      # Token usage and the JSON Lines event log
 │   ├── prompt.go       # System prompt
 │   ├── tools_test.go   # Tool tests
 │   ├── command_test.go # run_command tests
@@ -38,6 +39,7 @@ example-agent/
 | `LLM_API_KEY` | API key | Falls back to `OPENAI_API_KEY` |
 | `LLM_MODEL` | Model name | `gpt-5.1` |
 | `LLM_CONTEXT_TOKENS` | Token budget for the history (compacted at 75%) | `32000` |
+| `LLM_PRICE_INPUT` / `_OUTPUT` / `_CACHED` | Optional prices, USD per million tokens, to show cost | not set |
 
 Base URLs of common services (names and URLs change; check each provider's docs; the model must support tool calling):
 
@@ -135,6 +137,52 @@ Details:
 - `Run` returns `context.Canceled`. The CLI prints "interrupted" and saves the session as usual.
 
 **Limits.** A write confirmation is a blocking read from the terminal: Ctrl+C during it marks the task cancelled, but the prompt waits for Enter (the answer is ignored and the task stops). File tools are not cancelled mid-way; they finish in milliseconds. `run_command` is: Ctrl+C kills the running command.
+
+## Observability: token usage and logs
+
+**Problem.** Two questions had no answer: *what did this cost?* and *what exactly did the agent do?* The screen shows tool names, but not how many model calls a task took, how many tokens each used, how long they took, or why a tool failed. Without that you cannot compare models, tune prompts or find where the money goes.
+
+**Goals:** show usage after every task without clutter; keep a complete, machine-readable record for later analysis; never record secrets; cost nothing when unused.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Print debug output to the terminal | Clutters the conversation and is gone when the window closes |
+| OpenTelemetry tracing | The industry standard for production, but needs a collector and a viewer; too much setup for a learning project |
+| A hosted LLM observability service | Sends your prompts and file contents to a third party |
+| **A one-line usage summary + a local JSON Lines log** | ✅ Zero setup; the log can be read with `tail`, `jq` or a short script, and stays on your machine |
+
+**Usage summary.** After each task the CLI prints one line:
+
+```
+  📊 3 model calls · 5,210 in (3,840 cached) · 412 out · ~$0.0109 · session: 18,034 tokens
+```
+
+- Counts come from the API's `usage` on every call, including summarize calls made by context management. Streams ask for usage through `stream_options`.
+- *Cached* is the part of the input that hit the prompt cache (cheaper). The agent's append-only history makes it high, which is visible here.
+- **Cost is shown only when prices are configured** (`LLM_PRICE_INPUT`, `LLM_PRICE_OUTPUT`, optionally `LLM_PRICE_CACHED`, all USD per million tokens). Prices differ per model and change over time, so a built-in table would soon be wrong.
+
+**Log file.** Every event is appended to `<workspace>/.agent/log.jsonl`, one JSON object per line:
+
+| Event | Fields |
+| --- | --- |
+| `task_start` | the user's input |
+| `model_call` | duration, input / cached / output tokens, finish reason, names of the tools it asked for |
+| `tool_call` | tool name, arguments, duration, whether it failed, result size (or the error) |
+| `compact` | what context management did |
+| `task_end` | `done`, `error` or `cancelled`; the task's totals |
+
+- Long values (tool arguments such as file contents, user input) are cut to 500 characters, so the log stays small. API keys never reach the agent's messages or tools, so they cannot appear in the log.
+- The log is under `.agent/`, which is git-ignored, like the session.
+- The agent itself only emits events through a callback (`Agent.Log`); writing JSON Lines is the CLI's job. Tests can capture events in memory, and another front end could send them elsewhere.
+
+Example questions the log answers, with `jq`:
+
+```bash
+jq -s 'map(select(.event=="model_call")) | map(.output_tokens) | add' .agent/log.jsonl   # total output tokens
+jq -c 'select(.event=="tool_call" and .ok==false)' .agent/log.jsonl                     # every failed tool call
+```
 
 ## Trade-offs for portability
 

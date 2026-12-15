@@ -3,6 +3,7 @@
 A command-line AI agent written in Go, built to learn agent development. Ask it in plain language to view, search and edit files in a workspace.
 
 - **Streaming**: replies appear as they are generated.
+- **Observability**: token usage after every task, and a JSON Lines log of every model and tool call.
 - **Hand-written agent loop**: no agent framework; the core is `Run` in `agent/agent.go`, about 50 lines.
 - **OpenAI-compatible API**: uses the Chat Completions format. Environment variables switch it to OpenAI, DeepSeek, Qwen, Kimi or a free local Ollama model.
 - **Memory**:
@@ -62,6 +63,7 @@ Press Ctrl+C to stop the current task (the session carries on). Type `exit`, or 
 | `LLM_BASE_URL` | Compatible API base URL | `https://api.openai.com/v1` |
 | `LLM_API_KEY` | API key | Falls back to `OPENAI_API_KEY` |
 | `LLM_MODEL` | Model name | `gpt-5.1` |
+| `LLM_PRICE_INPUT`, `LLM_PRICE_OUTPUT`, `LLM_PRICE_CACHED` | Optional prices in USD per million tokens; when set, the usage line shows the cost. Check your provider's current prices | not set |
 | `LLM_CONTEXT_TOKENS` | Token budget for the history; it is compacted at 75% of it. With Ollama, set it to match `OLLAMA_CONTEXT_LENGTH` | `32000` |
 
 | Service | `LLM_BASE_URL` |
@@ -96,8 +98,9 @@ The agent keeps its data in the workspace's `.agent/` directory:
 | --- | --- |
 | `.agent/memory.md` | Long-term memory, one entry per line. Safe to edit by hand |
 | `.agent/session.json` | The full history of the last session, used by `-c` |
+| `.agent/log.jsonl` | Event log: every model call (tokens, duration) and tool call, one JSON object per line |
 
-`session.json` contains the contents of files the agent read. `.agent/` is in `.gitignore`; keep it that way.
+`session.json` contains the contents of files the agent read, and the log contains parts of them. `.agent/` is in `.gitignore`; keep it that way.
 
 ## Project layout
 
@@ -111,6 +114,7 @@ The agent keeps its data in the workspace's `.agent/` directory:
 │   ├── plan.go         # update_plan: the task checklist
 │   ├── session.go      # Session persistence
 │   ├── context.go      # Context management: elide old tool outputs, summarize old turns
+│   ├── observe.go      # Token usage and the JSON Lines event log
 │   ├── prompt.go       # System prompt
 │   └── *_test.go       # Tests (a fake server stands in for the model; no API key needed)
 └── docs/
@@ -131,10 +135,9 @@ go test ./...
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability.
 
 To do, by priority:
 
-1. Observability: token usage, logs
-2. Evaluation (evals)
-3. Security fixes: symlink escape, confirmation for memory writes
+1. Evaluation (evals)
+2. Security fixes: symlink escape, confirmation for memory writes

@@ -79,8 +79,12 @@ func (a *Agent) compact(ctx context.Context) int {
 		}
 		removed = n
 	}
-	if (elided || removed > 0) && a.OnCompact != nil {
-		a.OnCompact(fmt.Sprintf("context compacted: ~%d → ~%d tokens", before, roughTokens(a.messages)))
+	if elided || removed > 0 {
+		note := fmt.Sprintf("context compacted: ~%d → ~%d tokens", before, roughTokens(a.messages))
+		a.logEvent("compact", map[string]any{"note": note, "tools_elided": elided, "messages_summarized": removed})
+		if a.OnCompact != nil {
+			a.OnCompact(note)
+		}
 	}
 	return removed
 }
@@ -144,6 +148,7 @@ func (a *Agent) summarize(ctx context.Context) (int, error) {
 	if err != nil {
 		return 0, err
 	}
+	a.count(resp.Usage)
 	if len(resp.Choices) == 0 || strings.TrimSpace(resp.Choices[0].Message.Content) == "" {
 		return 0, errors.New("the model returned an empty summary")
 	}

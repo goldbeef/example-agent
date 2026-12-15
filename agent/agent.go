@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/openai/openai-go/v3"
 )
@@ -34,6 +35,11 @@ type Agent struct {
 	// OnCompact is called with a short note whenever the history is compacted.
 	OnCompact func(note string)
 
+	// Log, if set, receives observability events (task_start, model_call, tool_call, compact, task_end).
+	Log func(event string, fields map[string]any)
+	// TaskUsage is the token usage of the current (or last) task; SessionUsage of the whole session.
+	TaskUsage, SessionUsage Usage
+
 	// Real prompt size reported by the last API response, and the history length it covered.
 	lastPromptTokens int
 	lastCount        int
@@ -58,6 +64,26 @@ func New(client openai.Client, model, system string, tools []Tool) *Agent {
 
 // Run handles one user message: it calls the model and tools in a loop until the model gives a final answer.
 func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
+	a.TaskUsage = Usage{}
+	a.logEvent("task_start", map[string]any{"input": truncate(userInput, maxLogText)})
+	reply, err := a.run(ctx, userInput)
+	status := "done"
+	switch {
+	case ctx.Err() != nil:
+		status = "cancelled"
+	case err != nil:
+		status = "error"
+	}
+	end := map[string]any{"status": status, "model_calls": a.TaskUsage.Calls,
+		"input_tokens": a.TaskUsage.Input, "cached_tokens": a.TaskUsage.Cached, "output_tokens": a.TaskUsage.Output}
+	if err != nil {
+		end["error"] = err.Error()
+	}
+	a.logEvent("task_end", end)
+	return reply, err
+}
+
+func (a *Agent) run(ctx context.Context, userInput string) (string, error) {
 	checkpoint := len(a.messages) // roll back on error so the history stays valid
 	a.messages = append(a.messages, openai.UserMessage(userInput))
 
@@ -66,6 +92,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		checkpoint -= a.compact(ctx)
 
 		// 1. Call the model with the tool definitions and the full history (streamed if OnText is set).
+		start := time.Now()
 		resp, err := a.complete(ctx)
 		if err != nil {
 			if ctx.Err() != nil { // cancelled by the user: keep what was done, see interrupt
@@ -79,8 +106,18 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 			return "", errors.New("the model returned no choices")
 		}
 		a.lastPromptTokens, a.lastCount = int(resp.Usage.PromptTokens), len(a.messages)
+		a.count(resp.Usage)
 		choice := resp.Choices[0]
 		msg := choice.Message
+		var asked []string
+		for _, tc := range msg.ToolCalls {
+			asked = append(asked, tc.Function.Name)
+		}
+		a.logEvent("model_call", map[string]any{
+			"ms": time.Since(start).Milliseconds(), "streamed": a.OnText != nil,
+			"input_tokens": resp.Usage.PromptTokens, "cached_tokens": resp.Usage.PromptTokensDetails.CachedTokens,
+			"output_tokens": resp.Usage.CompletionTokens, "finish_reason": choice.FinishReason, "tool_calls": asked,
+		})
 
 		// 2. Append the model's reply (including tool_calls) to the history.
 		a.messages = append(a.messages, msg.ToParam())
@@ -183,10 +220,17 @@ func (a *Agent) runTool(ctx context.Context, tc openai.ChatCompletionMessageTool
 	if a.OnToolCall != nil {
 		a.OnToolCall(name, input)
 	}
+	start := time.Now()
 	out, err := a.callTool(ctx, name, input)
+	ev := map[string]any{"tool": name, "args": truncate(string(input), maxLogText),
+		"ms": time.Since(start).Milliseconds(), "ok": err == nil}
 	if err != nil {
+		ev["error"] = truncate(err.Error(), maxLogText)
+		a.logEvent("tool_call", ev)
 		return "error: " + err.Error()
 	}
+	ev["result_chars"] = len([]rune(out))
+	a.logEvent("tool_call", ev)
 	return out
 }
 

@@ -79,15 +79,37 @@ Run the tests (no API key needed): `go test ./...`
 ## The agent loop (`Run` in `agent/agent.go`)
 
 1. Append the user message to `messages`.
-2. Call `client.Chat.Completions.New` with the full history and the tool definitions.
+2. Call the model with the full history and the tool definitions (streamed, see below).
 3. Append the model's reply (`msg.ToParam()`, including `tool_calls`) to the history.
 4. On a `refusal`, or `finish_reason == "length"`, report it and stop.
 5. If the reply has no `tool_calls`, the task is done; return `msg.Content`. It does not rely on `finish_reason == "tool_calls"` alone, because some compatible APIs return `"stop"` even with tool calls.
 6. Run each tool call and append its result as its own `role: tool` message (matched by `tool_call_id`), then go back to step 2.
 
+## Streaming output
+
+**Problem.** Without streaming, nothing appears until the model has written its whole reply, which can take many seconds for a long answer. The user cannot tell whether the agent is thinking, stuck or broken.
+
+**Goals:** show text as soon as it is generated; keep the agent loop unchanged; keep tests simple; keep working with every compatible service.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Hand-parse the SSE stream and rebuild tool calls ourselves | Tool-call arguments arrive as JSON fragments spread over many chunks; reassembling them by index is fiddly and easy to get wrong |
+| **SDK `NewStreaming` + `ChatCompletionAccumulator`** | ✅ The accumulator stitches text and tool-call fragments back into one normal `ChatCompletion`, so everything after the call (history, tool calls, refusal, length checks) is unchanged |
+| Stream tool calls too (show arguments as they are typed) | Not useful: a half-written path means nothing to the user. Tool calls are shown once complete, as before |
+
+**How it works.** `Agent.complete` makes one model call. If `OnText` is set it streams: each chunk is fed to the accumulator, and any text piece is passed to `OnText` straight away. At the end it returns the accumulated `ChatCompletion`, exactly what the non-streaming call would have returned. If `OnText` is nil it makes a normal call; the existing tests use that path, and a separate test drives a fake SSE server.
+
+Details:
+
+- **Usage in a stream.** Streams carry no token usage unless asked: the request sets `stream_options.include_usage`, and the last chunk then reports `prompt_tokens` for context management. A service that ignores the option just leaves usage empty, and the agent falls back to its own estimate.
+- **Text before a tool call.** A model may write "Let me read that file" and then call a tool. That text is printed as it streams; when the tool call is shown, the CLI ends the line and forgets it, so only the final answer is matched against `Run`'s return value.
+- **No double printing.** `Run` still returns the full reply. The CLI remembers what it streamed during the last model call and prints only what was not shown, such as the "[output hit the length limit]" note.
+
 ## Trade-offs for portability
 
-- Requests carry only three basic parameters: `model`, `messages`, `tools`. Parameters such as `reasoning_effort` and `max_completion_tokens` are left out, because some compatible APIs reject what they don't recognize.
+- Requests carry only three basic parameters: `model`, `messages`, `tools` (plus `stream` and `stream_options` when streaming, which compatible services support). Parameters such as `reasoning_effort` and `max_completion_tokens` are left out, because some compatible APIs reject what they don't recognize.
 - Tool definitions don't set `strict`: strict mode makes every parameter required, and not every compatible API supports it.
 - A failing tool puts "error: ..." in the result text, because Chat Completions has no `is_error` field.
 - History is kept locally, not in server-side storage, so the behavior is the same whichever service you use.

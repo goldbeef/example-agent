@@ -2,6 +2,7 @@
 
 A command-line AI agent written in Go, built to learn agent development. Ask it in plain language to view, search and edit files in a workspace.
 
+- **Streaming**: replies appear as they are generated.
 - **Hand-written agent loop**: no agent framework; the core is `Run` in `agent/agent.go`, about 50 lines.
 - **OpenAI-compatible API**: uses the Chat Completions format. Environment variables switch it to OpenAI, DeepSeek, Qwen, Kimi or a free local Ollama model.
 - **Memory**:
@@ -125,15 +126,14 @@ go test ./...
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output.
 
 To do, by priority:
 
-1. Streaming output
-2. Ctrl+C cancels only the current task instead of quitting
-3. `edit_file`: change part of a file
-4. `run_command`: run commands such as `go test`
-5. A planning tool
-6. Observability: token usage, logs
-7. Evaluation (evals)
-8. Security fixes: symlink escape, confirmation for memory writes
+1. Ctrl+C cancels only the current task instead of quitting
+2. `edit_file`: change part of a file
+3. `run_command`: run commands such as `go test`
+4. A planning tool
+5. Observability: token usage, logs
+6. Evaluation (evals)
+7. Security fixes: symlink escape, confirmation for memory writes

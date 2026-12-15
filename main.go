@@ -80,7 +80,21 @@ func main() {
 		return strings.TrimSpace(line), true
 	}
 
+	// Streaming: print the model's text as it arrives. streamed holds what the current model call
+	// has printed, so after Run only the part not yet shown (e.g. a truncation note) is printed.
+	var streamed strings.Builder
+	a.OnText = func(delta string) {
+		if streamed.Len() == 0 {
+			fmt.Println()
+		}
+		streamed.WriteString(delta)
+		fmt.Print(delta)
+	}
 	a.OnToolCall = func(name string, input json.RawMessage) {
+		if streamed.Len() > 0 { // text the model wrote before deciding to call a tool
+			fmt.Println()
+			streamed.Reset()
+		}
 		fmt.Printf("  🔧 %s %s\n", name, truncate(string(input), 120))
 	}
 	a.Confirm = func(name string, input json.RawMessage) bool {
@@ -125,10 +139,17 @@ func main() {
 		if input == "" {
 			continue
 		}
+		streamed.Reset()
 		reply, err := a.Run(context.Background(), input)
-		if err != nil {
+		switch {
+		case err != nil:
+			if streamed.Len() > 0 {
+				fmt.Println()
+			}
 			fmt.Println("error:", err)
-		} else {
+		case streamed.Len() > 0 && strings.HasPrefix(reply, streamed.String()):
+			fmt.Println(strings.TrimPrefix(reply, streamed.String())) // already shown while streaming
+		default:
 			fmt.Println("\n" + reply)
 		}
 		// Save after every turn, so Ctrl+C or a crash loses at most the turn in progress.

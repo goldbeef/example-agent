@@ -26,6 +26,8 @@ type Agent struct {
 	Confirm func(toolName string, input json.RawMessage) bool
 	// OnToolCall is called on every tool call, to show what the agent is doing (observability).
 	OnToolCall func(name string, input json.RawMessage)
+	// OnText, if set, turns on streaming: it is called with each piece of the model's text as it arrives.
+	OnText func(delta string)
 
 	// ContextLimit is the token budget for the history; it is compacted at 75% of it (see context.go). 0 disables.
 	ContextLimit int
@@ -63,13 +65,8 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		// 0. Keep the history within budget. Compaction removes old messages, so shift the checkpoint too.
 		checkpoint -= a.compact(ctx)
 
-		// 1. Call the model with the tool definitions and the full history.
-		//    Only basic parameters that every compatible API supports, for portability.
-		resp, err := a.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
-			Model:    a.model,
-			Messages: a.messages,
-			Tools:    a.toolDefs,
-		})
+		// 1. Call the model with the tool definitions and the full history (streamed if OnText is set).
+		resp, err := a.complete(ctx)
 		if err != nil {
 			a.messages = a.messages[:checkpoint]
 			return "", err
@@ -105,6 +102,42 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("exceeded the maximum of %d turns; task not finished", a.MaxTurns)
+}
+
+// complete makes one model call. With OnText set it streams and shows text as it arrives;
+// either way it returns the complete response, so the loop above does not care which was used.
+func (a *Agent) complete(ctx context.Context) (*openai.ChatCompletion, error) {
+	// Only basic parameters that every compatible API supports, for portability.
+	params := openai.ChatCompletionNewParams{
+		Model:    a.model,
+		Messages: a.messages,
+		Tools:    a.toolDefs,
+	}
+	if a.OnText == nil {
+		return a.client.Chat.Completions.New(ctx, params)
+	}
+
+	// Ask for token usage in the final chunk (used by context management). Services that
+	// don't support it just leave usage empty, and the agent falls back to its own estimate.
+	params.StreamOptions = openai.ChatCompletionStreamOptionsParam{IncludeUsage: openai.Bool(true)}
+	stream := a.client.Chat.Completions.NewStreaming(ctx, params)
+	defer stream.Close()
+
+	// The accumulator stitches the chunks (text pieces, tool-call argument pieces) back into one message.
+	var acc openai.ChatCompletionAccumulator
+	for stream.Next() {
+		chunk := stream.Current()
+		if !acc.AddChunk(chunk) {
+			return nil, errors.New("received an invalid stream chunk")
+		}
+		if len(chunk.Choices) > 0 && chunk.Choices[0].Delta.Content != "" {
+			a.OnText(chunk.Choices[0].Delta.Content)
+		}
+	}
+	if err := stream.Err(); err != nil {
+		return nil, err
+	}
+	return &acc.ChatCompletion, nil
 }
 
 // runTool runs one tool call. On failure the error goes into the result text so the model can adjust.

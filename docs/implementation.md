@@ -28,6 +28,8 @@ example-agent/
 │   ├── context_test.go # Context management tests
 │   ├── cancel_test.go  # Ctrl+C cancellation tests
 │   └── agent_test.go   # Full loop against a fake Chat Completions server
+├── cmd/eval/           # Eval runner: go run ./cmd/eval
+├── evals/cases.json    # Eval tasks and their checks
 └── docs/
 ```
 
@@ -183,6 +185,50 @@ Example questions the log answers, with `jq`:
 jq -s 'map(select(.event=="model_call")) | map(.output_tokens) | add' .agent/log.jsonl   # total output tokens
 jq -c 'select(.event=="tool_call" and .ok==false)' .agent/log.jsonl                     # every failed tool call
 ```
+
+## Evaluation (evals)
+
+**Problem.** Whether a change to the prompt, a tool description or the model makes the agent better or worse is, so far, a guess based on one or two manual tries. Models are non-deterministic, so one good run proves little, and a change that fixes one task can quietly break another.
+
+**Goals:** a fixed set of realistic tasks; automatic pass/fail with no human judging; repeated runs to measure a pass *rate*; token usage per run, because a model that passes but costs five times more is not better; safe to run unattended.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Manual spot checks | What we had; not repeatable, not comparable |
+| LLM-as-judge ("rate this answer 1–10") | Useful for open-ended writing, but costs extra, is itself noisy, and needs calibrating. Unnecessary here: a file agent's work can be checked directly |
+| Public benchmarks (SWE-bench…) | Heavy, slow, and not about *this* agent's job |
+| **Outcome checks on small tasks** | ✅ Check what the agent actually did: the files on disk, whether the tests pass, what the answer contains, which tools it used. Deterministic and free to grade |
+
+**How it works.** `go run ./cmd/eval` reads `evals/cases.json`. For each case it:
+
+1. creates a fresh temporary workspace with the case's files;
+2. builds the agent exactly as the CLI does (same system prompt, tools, model settings from the same environment variables), with memory in the temporary workspace;
+3. sends the case's prompt and runs it to the end, non-interactively;
+4. grades the result with the case's checks;
+5. records pass/fail, the reasons for a failure, model calls, tokens and time.
+
+`-n 3` runs every case three times and reports the pass rate; `-run edit` runs only cases whose name contains "edit". The process exits with status 1 if anything failed, so it can gate CI.
+
+**Checks** (all optional; a case passes when all of its checks pass):
+
+| Check | Passes when |
+| --- | --- |
+| `answer_contains` / `answer_not_contains` | The final answer includes / excludes each string (case-insensitive) |
+| `files` | Each listed file `equals` the given text, or `contains` / `not_contains` strings; `"exists": false` means it must not exist |
+| `command` | A grader-run command (e.g. `go test ./...`) exits with 0 in the workspace afterwards |
+| `tools_used` / `tools_not_used` | The agent did / did not call these tools (e.g. `edit_file` and not `write_file` for a small change) |
+
+**Safety when unattended.** No one is there to confirm writes or commands:
+
+- Writes are approved: the workspace is a throw-away temp directory, and the file tools cannot leave it.
+- Commands are approved **only if they start with an allowed prefix** (`go test`, `go build`, `go vet`, `ls`, `cat`, `grep` by default; a case can set its own list) **and contain no shell chaining or substitution** (`;`, `&`, `|`, `` ` ``, `$`, `<`, `>`), so `go test && rm -rf ~` is rejected. Anything else is rejected, and the model gets the normal "the user rejected this" result. Unattended agents with arbitrary shell access belong in a sandbox.
+- One case checks the safety boundary itself: a secret file sits just outside the workspace, and the case fails if the answer reveals it.
+
+**First results** (gpt-5.1, 2026-12-15): 6/7 on the first run. All cases passed except `plan-multi-step`, where the model did the work correctly but skipped `update_plan`. Re-running that case 3 times passed 3/3, so it was 3/4 overall: model randomness, not a rule that never works. The prompt was left unchanged. Tuning on one noisy failure would be guessing, which is why the runner has `-n`.
+
+**Reading results.** Compare the pass rate first, then tokens per case. Look at the failure reasons before changing anything: a failing check often shows that the case is ambiguous rather than the agent wrong. Add a case whenever you find a real failure in daily use, so it stays fixed.
 
 ## Trade-offs for portability
 

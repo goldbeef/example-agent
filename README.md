@@ -117,6 +117,8 @@ The agent keeps its data in the workspace's `.agent/` directory:
 │   ├── observe.go      # Token usage and the JSON Lines event log
 │   ├── prompt.go       # System prompt
 │   └── *_test.go       # Tests (a fake server stands in for the model; no API key needed)
+├── cmd/eval/           # Eval runner
+├── evals/cases.json    # Eval tasks and their checks
 └── docs/
     ├── architecture.md     # Agent architecture concepts
     └── implementation.md   # How this project implements them
@@ -128,6 +130,18 @@ The agent keeps its data in the workspace's `.agent/` directory:
 go test ./...
 ```
 
+## Evals
+
+Run the agent on a fixed set of tasks against the real model and grade the results automatically (files on disk, `go test`, the answer, which tools were used). It costs real tokens: about 40k for one run of every case on gpt-5.1.
+
+```bash
+go run ./cmd/eval              # every case once
+go run ./cmd/eval -n 3         # 3 runs per case, reports the pass rate
+go run ./cmd/eval -run edit -v # only cases whose name contains "edit", with tool calls and answers
+```
+
+Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writes are approved automatically, commands only from a small allow-list. Add a case whenever you hit a real failure.
+
 ## Docs
 
 - [AI agent architecture and core modules](docs/architecture.md): the modules an agent is made of.
@@ -135,9 +149,8 @@ go test ./...
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals.
 
 To do, by priority:
 
-1. Evaluation (evals)
-2. Security fixes: symlink escape, confirmation for memory writes
+1. Security fixes: symlink escape, confirmation for memory writes

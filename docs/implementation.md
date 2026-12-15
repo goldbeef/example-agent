@@ -511,6 +511,7 @@ Design choices:
 - **Cut only at a user message.** An `assistant` message with `tool_calls` must be followed by its `tool` results; cutting between them makes the API reject the request.
 - **The summary is a `user` message, not part of the system prompt.** It is saved in the session file and survives `-c`; the system prompt is rebuilt on every start.
 - **Summaries roll.** The next compaction summarizes the old summary together with newer turns, so facts carry forward.
+- **A summary is not a turn.** The summary is a `user` message, but it is not counted as one of the user turns when choosing the cut. Counting it once made the agent re-summarize a lone old summary: right after a compaction the history is `system, summary, turn, turn`, so "keep the last 2 turns" left only the summary before the cut. That cost a model call and saved almost nothing (the archive showed several `summarize` steps holding just one message). Now a summary is redone only together with at least one real turn; if there is none, the step is skipped and only eliding applies.
 - **Failures don't stop the task.** If the summary request fails, the agent says so and carries on with the uncompacted history.
 - **The rollback checkpoint moves.** `Run` rolls the history back on error; compaction removes messages before the checkpoint, so `Run` shifts it by the number removed.
 

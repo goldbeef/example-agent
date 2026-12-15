@@ -132,9 +132,10 @@ func (a *Agent) elideToolResults() []openai.ChatCompletionMessageParamUnion {
 // with one summary message. It returns the number of messages removed.
 func (a *Agent) summarize(ctx context.Context) (int, error) {
 	// Cut only at a user message, so an assistant tool call is never separated from its tool results.
+	// An earlier summary is not a turn: counting it would re-summarize a lone summary for nothing.
 	var userIdx []int
 	for i, m := range a.messages {
-		if inspect(m).Role == "user" {
+		if info := inspect(m); info.Role == "user" && !isSummary(info.Text) {
 			userIdx = append(userIdx, i)
 		}
 	}
@@ -171,6 +172,9 @@ func (a *Agent) summarize(ctx context.Context) (int, error) {
 	a.lastPromptTokens = 0
 	return removed, nil
 }
+
+// isSummary reports whether a user message is a summary written by compaction.
+func isSummary(text string) bool { return strings.HasPrefix(text, summaryPrefix) }
 
 // render turns messages into plain text for the summarizer.
 // Plain text avoids sending tool messages without their tool definitions.

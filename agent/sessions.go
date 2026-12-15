@@ -68,7 +68,7 @@ func (s SessionStore) List() ([]SessionInfo, error) {
 			if json.Unmarshal(data, &msgs) == nil {
 				info.Messages = len(msgs)
 				for _, m := range msgs {
-					if mi := inspect(m); mi.Role == "user" && !strings.HasPrefix(mi.Text, summaryPrefix) {
+					if mi := inspect(m); mi.Role == "user" && !isSummary(mi.Text) {
 						info.Title = truncate(strings.Join(strings.Fields(mi.Text), " "), 60)
 						break
 					}

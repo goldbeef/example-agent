@@ -184,3 +184,47 @@ func TestNoCompactUnderBudget(t *testing.T) {
 		t.Errorf("compacted under budget: removed %d", n)
 	}
 }
+
+// TestSummaryIsNotATurn: an earlier summary alone is never summarized again; it is redone only
+// together with at least one real turn.
+func TestSummaryIsNotATurn(t *testing.T) {
+	var calls int
+	var lastInput string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		calls++
+		body, _ := io.ReadAll(r.Body)
+		var req struct{ Messages []map[string]any }
+		json.Unmarshal(body, &req)
+		lastInput, _ = req.Messages[1]["content"].(string)
+		w.Header().Set("Content-Type", "application/json")
+		io.WriteString(w, `{"id":"s","object":"chat.completion","created":0,"model":"m","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"new summary"}}]}`)
+	}))
+	defer srv.Close()
+	client := openai.NewClient(option.WithBaseURL(srv.URL), option.WithAPIKey("test"))
+
+	withSummary := func(turns int) *Agent {
+		a := New(client, "m", "sys", nil)
+		a.messages = append(a.messages, openai.UserMessage(summaryPrefix+"old summary"))
+		a.messages = append(a.messages, history(t, turns)...)
+		return a
+	}
+
+	// system, summary, 2 turns: only the summary is older than the last 2 turns, so nothing to do.
+	a := withSummary(2)
+	if n, err := a.summarize(context.Background()); n != 0 || err != nil || calls != 0 {
+		t.Fatalf("re-summarized a lone summary: removed=%d err=%v calls=%d", n, err, calls)
+	}
+
+	// system, summary, 3 turns: the old summary is summarized together with turn 1.
+	a = withSummary(3)
+	n, err := a.summarize(context.Background())
+	if err != nil || calls != 1 || n != 4 { // summary + 4 messages of turn 1 → 1 new summary
+		t.Fatalf("removed=%d err=%v calls=%d", n, err, calls)
+	}
+	if !strings.Contains(lastInput, "old summary") || !strings.Contains(lastInput, "question 1") || strings.Contains(lastInput, "question 2") {
+		t.Errorf("summarizer input = %.200s", lastInput)
+	}
+	if got := roles(a.messages); got != "system,user,user,assistant,tool,assistant,user,assistant,tool,assistant" {
+		t.Errorf("history = %s", got)
+	}
+}

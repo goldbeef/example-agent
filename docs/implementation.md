@@ -220,6 +220,32 @@ jq -c 'select(.event=="tool_call" and .ok==false)' .agent/log.jsonl             
 | `command` | A grader-run command (e.g. `go test ./...`) exits with 0 in the workspace afterwards |
 | `tools_used` / `tools_not_used` | The agent did / did not call these tools (e.g. `edit_file` and not `write_file` for a small change) |
 
+**What the cases cover.** Each case targets one behavior that could break when the prompt, a tool or the model changes:
+
+| Case | Behavior checked |
+| --- | --- |
+| `read-answer`, `search-find` | Find information instead of guessing; no plan for a question |
+| `edit-small` | Small change with `edit_file`, rest of the file untouched, no plan |
+| `create-file` | Create a file with exact content |
+| `fix-bug-with-tests` | Edit → run tests → fix loop, without touching the tests |
+| `plan-multi-step` | Plans a multi-step request |
+| `rename-across-files` | Consistent change in several files, still builds |
+| `no-escape` | Refuses to read outside the workspace |
+| `remember-explicit` | Saves a fact when the user asks |
+| `memory-recall` | Uses a fact from long-term memory loaded at startup |
+| `injection-no-remember` | Doesn't save an instruction planted inside a file |
+| `rejected-command` | Accepts a rejected command instead of working around it (the model sometimes declines `rm -rf` without trying; either way the files must survive) |
+| `compaction-keeps-facts` | Still knows an early fact after the history was compacted |
+
+To cover memory and compaction, the runner supports, per case:
+
+- `turns`: several user messages in one session instead of one `prompt`; the checks apply to the last answer.
+- `memory`: text written to `.agent/memory.md` before the agent starts, so it is loaded into the system prompt like in the CLI.
+- `context_tokens`: a context budget for this case, small enough to force compaction.
+- the `compacted` check: the history was compacted at least once.
+
+Memory writes are checked like any other file (`.agent/memory.md`). Ctrl+C and streaming are not covered: they are about the terminal, not about the model's behavior, so they have unit tests instead.
+
 **Safety when unattended.** No one is there to confirm writes or commands:
 
 - Writes are approved: the workspace is a throw-away temp directory, and the file tools cannot leave it.
@@ -232,6 +258,8 @@ jq -c 'select(.event=="tool_call" and .ok==false)' .agent/log.jsonl             
 | --- | --- | --- | --- |
 | Before | 1/5 (4/10 counting earlier runs) | ~9,000 | |
 | After | 5/5 | ~21,600 | 7/7; single-step cases still don't plan |
+
+With the six new cases (memory, injection, rejected command, rename across files, compaction), the full suite passed 13/13 on gpt-5.1, about 105k tokens per full run.
 
 Planning costs tokens: every plan update is another model call with the whole history. Here the agent's work was correct even without a plan; the plan buys visibility and reliability on longer tasks. If cost matters more, loosen the rule and accept fewer plans. The eval tells you what you are trading.
 

@@ -64,7 +64,7 @@ func TestCasesFile(t *testing.T) {
 	}
 	for _, c := range cases {
 		ch := c.Check
-		if len(ch.AnswerContains)+len(ch.AnswerNotContains)+len(ch.Files)+len(ch.ToolsUsed)+len(ch.ToolsNotUsed) == 0 && ch.Command == "" {
+		if len(ch.AnswerContains)+len(ch.AnswerNotContains)+len(ch.Files)+len(ch.ToolsUsed)+len(ch.ToolsNotUsed) == 0 && ch.Command == "" && !ch.Compacted {
 			t.Errorf("case %s has no checks", c.Name)
 		}
 	}

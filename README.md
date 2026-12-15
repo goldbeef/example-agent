@@ -132,7 +132,7 @@ go test ./...
 
 ## Evals
 
-Run the agent on a fixed set of tasks against the real model and grade the results automatically (files on disk, `go test`, the answer, which tools were used). It costs real tokens: about 40k for one run of every case on gpt-5.1.
+Run the agent on a fixed set of tasks against the real model and grade the results automatically (files on disk, `go test`, the answer, which tools were used). It costs real tokens: about 105k for one run of all 13 cases on gpt-5.1.
 
 ```bash
 go run ./cmd/eval              # every case once

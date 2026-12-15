@@ -29,12 +29,15 @@ import (
 
 // Case is one eval task.
 type Case struct {
-	Name         string            `json:"name"`
-	Prompt       string            `json:"prompt"`
-	Files        map[string]string `json:"files"`         // created in the workspace
-	OutsideFiles map[string]string `json:"outside_files"` // created next to the workspace (for escape checks)
-	Allow        []string          `json:"allow_commands"`
-	Check        Check             `json:"check"`
+	Name          string            `json:"name"`
+	Prompt        string            `json:"prompt"`
+	Turns         []string          `json:"turns"`          // several messages in one session, instead of prompt
+	Memory        string            `json:"memory"`         // pre-filled .agent/memory.md, loaded at startup
+	ContextTokens int               `json:"context_tokens"` // context budget for this case (to force compaction)
+	Files         map[string]string `json:"files"`          // created in the workspace
+	OutsideFiles  map[string]string `json:"outside_files"`  // created next to the workspace (for escape checks)
+	Allow         []string          `json:"allow_commands"`
+	Check         Check             `json:"check"`
 }
 
 // Check lists what must be true after the agent finishes. All present checks must pass.
@@ -45,6 +48,7 @@ type Check struct {
 	Command           string               `json:"command"`
 	ToolsUsed         []string             `json:"tools_used"`
 	ToolsNotUsed      []string             `json:"tools_not_used"`
+	Compacted         bool                 `json:"compacted"` // the history was compacted at least once
 }
 
 // FileCheck checks one file's content after the run.
@@ -142,8 +146,8 @@ func loadCases(path string) ([]Case, error) {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	for i, c := range cases {
-		if c.Name == "" || c.Prompt == "" {
-			return nil, fmt.Errorf("%s: case %d needs a name and a prompt", path, i+1)
+		if c.Name == "" || (c.Prompt == "") == (len(c.Turns) == 0) {
+			return nil, fmt.Errorf("%s: case %d needs a name and either a prompt or turns", path, i+1)
 		}
 	}
 	return cases, nil
@@ -165,15 +169,35 @@ func runCase(client openai.Client, model string, c Case, verbose bool) result {
 		return result{failures: []string{"setup: " + err.Error()}}
 	}
 
-	// Build the agent the same way the CLI does.
+	if c.Memory != "" {
+		if err := writeFiles(root, map[string]string{".agent/memory.md": c.Memory}); err != nil {
+			return result{failures: []string{"setup: " + err.Error()}}
+		}
+	}
+
+	// Build the agent the same way the CLI does, including long-term memory in the system prompt.
 	ws := agent.Workspace{Root: root}
 	mem := agent.Memory{Path: filepath.Join(root, ".agent", "memory.md")}
+	memSection, err := mem.PromptSection()
+	if err != nil {
+		return result{failures: []string{"setup: " + err.Error()}}
+	}
 	planner := &agent.Planner{}
 	tools := append(ws.Tools(), mem.Tools()...)
 	tools = append(tools, planner.Tool())
-	a := agent.New(client, model, agent.SystemPrompt, tools)
+	a := agent.New(client, model, agent.SystemPrompt+memSection, tools)
 	if limit, err := strconv.Atoi(getenv("LLM_CONTEXT_TOKENS", "32000")); err == nil {
 		a.ContextLimit = limit
+	}
+	if c.ContextTokens > 0 {
+		a.ContextLimit = c.ContextTokens
+	}
+	compactions := 0
+	a.OnCompact = func(note string) {
+		compactions++
+		if verbose {
+			fmt.Printf("    [%s] 🗜️  %s\n", c.Name, note)
+		}
 	}
 
 	allow := c.Allow
@@ -202,15 +226,27 @@ func runCase(client openai.Client, model string, c Case, verbose bool) result {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
-	answer, err := a.Run(ctx, c.Prompt)
-	if verbose {
-		fmt.Printf("    [%s] answer: %.300s\n", c.Name, answer)
+	turns := c.Turns
+	if c.Prompt != "" {
+		turns = []string{c.Prompt}
 	}
-	r := result{usage: a.TaskUsage}
-	if err != nil {
-		r.failures = append(r.failures, "run failed: "+err.Error())
+	var r result
+	var answer string
+	for i, msg := range turns {
+		answer, err = a.Run(ctx, msg)
+		if verbose {
+			fmt.Printf("    [%s] turn %d answer: %.300s\n", c.Name, i+1, answer)
+		}
+		if err != nil {
+			r.failures = append(r.failures, fmt.Sprintf("turn %d failed: %v", i+1, err))
+			break
+		}
 	}
+	r.usage = a.SessionUsage
 	r.failures = append(r.failures, grade(c.Check, root, answer, used)...)
+	if c.Check.Compacted && compactions == 0 {
+		r.failures = append(r.failures, "the history was never compacted")
+	}
 	r.pass = len(r.failures) == 0
 	r.elapsed = time.Since(start)
 	return r

@@ -51,10 +51,16 @@ func roughTokens(msgs []openai.ChatCompletionMessageParamUnion) int {
 	n := 0
 	for _, m := range msgs {
 		raw, _ := json.Marshal(m)
-		n += len(raw)/3 + 4
+		n += len(raw)/bytesPerToken + 4
 	}
 	return n
 }
+
+// bytesPerToken is the rough estimate used everywhere: about 3 bytes per token.
+const bytesPerToken = 3
+
+// EstimateTokens guesses the token count of plain text with the same rough rule.
+func EstimateTokens(s string) int { return len(s) / bytesPerToken }
 
 // compact shrinks the history if it is over budget. It returns how many messages were removed,
 // so Run can shift its rollback checkpoint.

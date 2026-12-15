@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"testing"
 
 	"example-agent/agent"
@@ -38,5 +39,21 @@ func TestLoadPrices(t *testing.T) {
 	t.Setenv("LLM_PRICE_OUTPUT", "cheap")
 	if _, err := loadPrices(); err == nil {
 		t.Error("a non-number price should fail")
+	}
+}
+
+func TestMemoryWarning(t *testing.T) {
+	if w := memoryWarning(40, 3200, 32000); w != "" { // exactly 10%: no warning yet
+		t.Errorf("10%%: %q", w)
+	}
+	w := memoryWarning(120, 4000, 32000)
+	if !strings.Contains(w, "120 entries, ~4,000 tokens (12% of the 32,000-token context budget)") || strings.Contains(w, "Compaction cannot help") {
+		t.Errorf("12%%: %q", w)
+	}
+	if w := memoryWarning(600, 16000, 32000); !strings.Contains(w, "(50% of") || !strings.Contains(w, "Compaction cannot help") {
+		t.Errorf("50%%: %q", w)
+	}
+	if w := memoryWarning(5, 100, 0); w != "" { // no budget configured
+		t.Errorf("no budget: %q", w)
 	}
 }

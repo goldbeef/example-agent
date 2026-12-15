@@ -205,3 +205,12 @@ func (m Memory) forget(_ context.Context, raw json.RawMessage) (string, error) {
 	}
 	return "removed: " + hits[0], nil
 }
+
+// Stats returns the number of memory entries and their estimated size in tokens.
+func (m Memory) Stats() (entries, tokens int, err error) {
+	mem, err := m.Load()
+	if err != nil || mem == "" {
+		return 0, 0, err
+	}
+	return len(strings.Split(mem, "\n")), EstimateTokens(mem), nil
+}

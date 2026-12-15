@@ -105,3 +105,17 @@ func TestForget(t *testing.T) {
 		t.Errorf("prompt section after forgetting everything = %q", sec)
 	}
 }
+
+func TestMemoryStats(t *testing.T) {
+	m := Memory{Path: filepath.Join(t.TempDir(), "memory.md")}
+	if n, tok, err := m.Stats(); n != 0 || tok != 0 || err != nil {
+		t.Errorf("missing file: %d entries, %d tokens, %v", n, tok, err)
+	}
+	line := "- [2026-12-01] " + strings.Repeat("x", 45) + "\n" // 61 bytes per line
+	os.WriteFile(m.Path, []byte(strings.Repeat(line, 10)), 0o644)
+	n, tok, err := m.Stats()
+	// 10 lines, trailing newline trimmed: 609 bytes / 3 = 203 tokens
+	if n != 10 || tok != 203 || err != nil {
+		t.Errorf("got %d entries, %d tokens, %v; want 10, 203", n, tok, err)
+	}
+}

@@ -418,6 +418,23 @@ Try it: say "Remember: always write code comments in English", `exit`, start aga
 
 Automatic consolidation was left out. With confirmation on every change, the user stays in control of what the agent believes across sessions.
 
+### Warning when memory gets too big
+
+**Problem.** The whole memory file goes into the system prompt on every request, and context management never shrinks the system prompt. As memory grows it silently eats the context budget (compaction starts earlier and helps less), costs more, and the model gets worse at picking out the facts that matter. Nothing told the user.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| A hard cap: refuse `remember` past N entries | Blocks the user at an arbitrary moment, mid-task |
+| Load only the most recent N entries | Silently drops old facts the user still relies on |
+| Let the model consolidate automatically | Rejected earlier: a bad rewrite loses facts without anyone noticing |
+| **Warn at startup** | ✅ Costs nothing, leaves the decision to the user, who can `forget` entries or edit the file |
+
+**How it works.** At startup the CLI estimates the memory's size with the same rough rule as context management (about 3 bytes per token) and compares it with the context budget (`LLM_CONTEXT_TOKENS`). Above **10% of the budget** it prints a warning under the startup banner, with the entry count, the estimated tokens and the share of the budget, and suggests `forget` or editing `.agent/memory.md`. Above **50%** the warning also says that compaction cannot help, because memory is not compacted.
+
+10% is the point where memory starts to matter: with the default 32,000-token budget it is about 3,200 tokens, roughly 100 entries, far more than a list of preferences needs. The check runs only at startup; memory added during a session shows up at the next start.
+
 ## Session persistence: picking up after a restart
 
 ```bash

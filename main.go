@@ -165,9 +165,10 @@ func main() {
 		return strings.EqualFold(ans, "y")
 	}
 
-	memInfo := "empty"
-	if memSection != "" {
-		memInfo = "loaded " + mem.Path
+	memInfo, memWarning := "empty", ""
+	if entries, tokens, err := mem.Stats(); err == nil && entries > 0 {
+		memInfo = fmt.Sprintf("loaded %s (%d entries)", mem.Path, entries)
+		memWarning = memoryWarning(entries, tokens, contextTokens)
 	}
 	// Session persistence: saved to .agent/sessions/<id>.json after every turn.
 	// -c resumes the most recent session, -r a given one; a resumed session keeps saving to its own file.
@@ -199,8 +200,12 @@ func main() {
 		}
 	}
 
-	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\n  Context:   %d-token budget\n  Log:       %s\nType a task, or exit to quit.\n",
+	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\n  Context:   %d-token budget\n  Log:       %s\n",
 		root, model, baseURL, memInfo, sessionInfo, contextTokens, logPath)
+	if memWarning != "" {
+		fmt.Println(memWarning)
+	}
+	fmt.Println("Type a task, or exit to quit.")
 	if resumed {
 		printRecent(a.Transcript(), 6)
 	}
@@ -319,6 +324,22 @@ func commas(n int) string {
 		s = s[:i] + "," + s[i:]
 	}
 	return s
+}
+
+// memoryWarning returns a startup warning when long-term memory takes a large share of the context
+// budget (it is sent with every request and never compacted), or "" when it is small enough.
+func memoryWarning(entries, tokens, budget int) string {
+	if budget <= 0 || tokens*10 <= budget {
+		return ""
+	}
+	pct := tokens * 100 / budget
+	w := fmt.Sprintf("  ⚠️  Long-term memory is large: %d entries, ~%s tokens (%d%% of the %s-token context budget).\n"+
+		"     It is sent with every request. Remove outdated entries with forget, or edit .agent/memory.md.",
+		entries, commas(tokens), pct, commas(budget))
+	if pct >= 50 {
+		w += "\n     Compaction cannot help: memory is never compacted, so little room is left for the conversation."
+	}
+	return w
 }
 
 // listSessions prints the saved sessions, most recent first.

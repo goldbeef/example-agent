@@ -99,7 +99,7 @@ The agent keeps its data in the workspace's `.agent/` directory:
 
 | File | Contents |
 | --- | --- |
-| `.agent/memory.md` | Long-term memory, one entry per line. Safe to edit by hand |
+| `.agent/memory.md` | Long-term memory, one entry per line. Safe to edit by hand. Sent with every request, so keep it short: startup warns when it passes 10% of the context budget |
 | `.agent/sessions/<id>.json` | One file per session (full history), used by `-c` / `-r`; the 50 most recently used are kept |
 | `.agent/log.jsonl` | Event log: every model call (tokens, duration) and tool call, one JSON object per line |
 

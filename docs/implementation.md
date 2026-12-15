@@ -148,8 +148,32 @@ Details:
 | `read_file` | `path` | Reads a text file, up to 100KB | No |
 | `search` | `query`, `path` (optional) | Finds lines containing a string, at most 100, skipping hidden directories | No |
 | `write_file` | `path`, `content` | Writes the full content, creating directories as needed | Yes |
+| `edit_file` | `path`, `old_text`, `new_text` | Replaces one exact, unique piece of text in a file | Yes |
 | `remember` | `fact` | Appends a fact to long-term memory (one line, at most 300 characters, de-duplicated) | No |
 | `recall` | `query` (optional) | Looks up long-term memory by keyword; with no keyword, returns everything | No |
+
+### `edit_file`: changing part of a file
+
+**Problem.** With only `write_file`, changing one line of a 500-line file means the model must send all 500 lines back. That is slow and costly (output tokens are the most expensive), and every line it re-types is a chance to silently change or drop something. The user also has to review the whole file in the confirmation prompt.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Line numbers (replace lines 40–45) | Line numbers shift after every edit, and models miscount them |
+| Unified diff / patch | Models often produce patches that don't apply (wrong context lines, bad hunk headers) |
+| Regex replace | Escaping is error-prone, and a loose pattern can change more than intended |
+| **Exact text replace (`old_text` → `new_text`)** | ✅ Easy for models to get right, easy to check, and the same approach Claude Code and other coding agents use |
+
+**Rules**, each chosen to make a wrong edit fail loudly instead of silently:
+
+- `old_text` must appear **exactly once**. Zero matches: the error tells the model to re-read the file (it probably remembered the text wrong). More than one: the error gives the count and asks for more surrounding lines to make it unique. Replacing the wrong occurrence would be a silent bug.
+- `old_text` must not be empty; to create a file, use `write_file`.
+- `new_text` may be empty, which deletes the text.
+- Only files up to the read limit (100KB); file permissions are kept.
+- Writes need confirmation, like `write_file`. The prompt shows only the change (`-` old lines, `+` new lines) with the file name, which is much easier to review than a whole file.
+
+The system prompt tells the model to prefer `edit_file` for changes to existing files and keep `write_file` for new files or full rewrites.
 
 ## How long-term memory works
 

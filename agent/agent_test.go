@@ -30,8 +30,8 @@ func TestLoop(t *testing.T) {
 			Tools    []any            `json:"tools"`
 		}
 		json.Unmarshal(body, &req)
-		if len(req.Tools) != 4 {
-			t.Errorf("request %d: got %d tools, want 4", calls, len(req.Tools))
+		if len(req.Tools) != 5 {
+			t.Errorf("request %d: got %d tools, want 5", calls, len(req.Tools))
 		}
 		w.Header().Set("Content-Type", "application/json")
 		switch calls {

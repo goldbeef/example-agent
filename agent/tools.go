@@ -110,7 +110,25 @@ func (w Workspace) Tools() []Tool {
 			Run:          w.writeFile,
 			NeedsConfirm: true,
 		},
+		{
+			Def: tool("edit_file",
+				"Change part of an existing workspace file by replacing old_text with new_text. old_text must match the file exactly (including whitespace and indentation) and appear exactly once; include a few surrounding lines to make it unique. An empty new_text deletes old_text. Prefer this over write_file for changing existing files. The user is asked to confirm first.",
+				schema(map[string]any{
+					"path":     str("File path relative to the workspace"),
+					"old_text": str("The exact text to replace; must appear exactly once in the file"),
+					"new_text": str("The replacement text"),
+				}, "path", "old_text", "new_text")),
+			Run:          w.editFile,
+			NeedsConfirm: true,
+		},
 	}
+}
+
+// EditInput is the edit_file arguments (exported so the CLI can show the change for confirmation).
+type EditInput struct {
+	Path    string `json:"path"`
+	OldText string `json:"old_text"`
+	NewText string `json:"new_text"`
 }
 
 func (w Workspace) listFiles(raw json.RawMessage) (string, error) {
@@ -243,4 +261,52 @@ func (w Workspace) writeFile(raw json.RawMessage) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("wrote %s (%d bytes)", in.Path, len(in.Content)), nil
+}
+
+func (w Workspace) editFile(raw json.RawMessage) (string, error) {
+	in, err := decode[EditInput](raw)
+	if err != nil {
+		return "", err
+	}
+	if in.OldText == "" {
+		return "", errors.New("old_text must not be empty; use write_file to create a file")
+	}
+	p, err := w.resolve(in.Path)
+	if err != nil {
+		return "", err
+	}
+	info, err := os.Stat(p)
+	if err != nil {
+		return "", err
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("%q is a directory", in.Path)
+	}
+	if info.Size() > maxReadBytes {
+		return "", fmt.Errorf("file is %d bytes, over the %d-byte limit", info.Size(), maxReadBytes)
+	}
+	data, err := os.ReadFile(p)
+	if err != nil {
+		return "", err
+	}
+	content := string(data)
+	switch n := strings.Count(content, in.OldText); n {
+	case 0:
+		return "", fmt.Errorf("old_text not found in %s; read_file it again and copy the text exactly", in.Path)
+	case 1:
+	default:
+		return "", fmt.Errorf("old_text appears %d times in %s; include more surrounding lines so it matches exactly once", n, in.Path)
+	}
+	content = strings.Replace(content, in.OldText, in.NewText, 1)
+	if err := os.WriteFile(p, []byte(content), info.Mode().Perm()); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("edited %s (replaced %d lines with %d lines)", in.Path, lineCount(in.OldText), lineCount(in.NewText)), nil
+}
+
+func lineCount(s string) int {
+	if s == "" {
+		return 0
+	}
+	return strings.Count(strings.TrimSuffix(s, "\n"), "\n") + 1
 }

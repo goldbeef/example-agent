@@ -101,10 +101,17 @@ func main() {
 		fmt.Printf("  🔧 %s %s\n", name, truncate(string(input), 120))
 	}
 	a.Confirm = func(name string, input json.RawMessage) bool {
-		var in struct{ Path, Content string }
-		_ = json.Unmarshal(input, &in)
-		fmt.Printf("  ⚠️  the agent wants to write %s (%d bytes):\n%s\n  Allow? [y/N] ",
-			in.Path, len(in.Content), indent(truncate(in.Content, 800)))
+		if name == "edit_file" {
+			var in agent.EditInput
+			_ = json.Unmarshal(input, &in)
+			fmt.Printf("  ⚠️  the agent wants to edit %s:\n%s\n%s\n  Allow? [y/N] ", in.Path,
+				prefixLines(truncate(in.OldText, 800), "    - "), prefixLines(truncate(in.NewText, 800), "    + "))
+		} else {
+			var in struct{ Path, Content string }
+			_ = json.Unmarshal(input, &in)
+			fmt.Printf("  ⚠️  the agent wants to write %s (%d bytes):\n%s\n  Allow? [y/N] ",
+				in.Path, len(in.Content), indent(truncate(in.Content, 800)))
+		}
 		ans, _ := readLine()
 		return strings.EqualFold(ans, "y")
 	}
@@ -237,6 +244,14 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+// prefixLines puts prefix before every line, e.g. "- " for removed text and "+ " for added text.
+func prefixLines(s, prefix string) string {
+	if s == "" {
+		return prefix + "(nothing)"
+	}
+	return prefix + strings.ReplaceAll(strings.TrimSuffix(s, "\n"), "\n", "\n"+prefix)
 }
 
 func indent(s string) string {

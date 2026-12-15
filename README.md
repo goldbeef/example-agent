@@ -81,7 +81,8 @@ URLs and model names change; check each provider's docs. The model must support 
 | `list_files` | Lists a directory | No |
 | `read_file` | Reads a text file (up to 100KB) | No |
 | `search` | Finds lines containing a string | No |
-| `write_file` | Writes a file's full content | **Yes** |
+| `write_file` | Writes a file's full content (new files, full rewrites) | **Yes** |
+| `edit_file` | Replaces one exact, unique piece of text in a file; the confirmation shows only the change | **Yes** |
 | `remember` | Saves a long-term memory | No |
 | `recall` | Looks up long-term memory | No |
 
@@ -126,13 +127,12 @@ go test ./...
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`.
 
 To do, by priority:
 
-1. `edit_file`: change part of a file
-2. `run_command`: run commands such as `go test`
-3. A planning tool
-4. Observability: token usage, logs
-5. Evaluation (evals)
-6. Security fixes: symlink escape, confirmation for memory writes
+1. `run_command`: run commands such as `go test`
+2. A planning tool
+3. Observability: token usage, logs
+4. Evaluation (evals)
+5. Security fixes: symlink escape, confirmation for memory writes

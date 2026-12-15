@@ -127,7 +127,8 @@ example-agent/
 │   ├── tools.go        # Tool definitions and execution: list_files / read_file / search / write_file
 │   ├── prompt.go       # System prompt
 │   ├── memory.go       # Long-term memory: remember / recall tools + loading at startup
-│   ├── session.go      # Session persistence: -c resumes the last conversation
+│   ├── session.go      # Session persistence: -c / -r resume a saved conversation
+│   ├── sessions.go     # One file per session; -l lists them
 │   ├── context.go      # Context management: elide old tool outputs, summarize old turns
 │   └── *_test.go       # Tests (a fake server stands in for the model)
 └── go.mod              # Depends on github.com/openai/openai-go/v3

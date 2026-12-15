@@ -18,6 +18,7 @@ example-agent/
 │   ├── memory.go       # Long-term memory: remember / recall tools + loading at startup
 │   ├── plan.go         # update_plan: the task checklist
 │   ├── session.go      # Session persistence: save / restore the history
+│   ├── sessions.go     # One file per session: list, latest, prune, migrate
 │   ├── context.go      # Context management: keep the history within a token budget
 │   ├── observe.go      # Token usage and the JSON Lines event log
 │   ├── prompt.go       # System prompt
@@ -79,7 +80,7 @@ Run the tests (no API key needed): `go test ./...`
 | Tool system | `agent/tools.go` | `list_files` / `read_file` / `search` / `write_file` |
 | System prompt | `agent/prompt.go` | The first message in the history, with role `system` |
 | Context and memory | `Agent.messages` | Short-term memory: the full history, kept locally and sent every turn |
-| Session persistence | `agent/session.go` | History saved to `.agent/session.json` after every turn; restored with `-c` |
+| Session persistence | `agent/session.go`, `agent/sessions.go` | History saved to `.agent/sessions/<id>.json` after every turn; restored with `-c` / `-r` |
 | Long-term memory | `agent/memory.go` | `.agent/memory.md` in the workspace, appended to the system prompt at startup; the model reads and writes it with `remember` / `recall` |
 | Permissions and safety | `Workspace.resolve`, `Tool.NeedsConfirm` | Paths restricted to the workspace; human confirmation before writes |
 | Observability | `Agent.OnToolCall` | Prints one 🔧 line per tool call |
@@ -330,7 +331,7 @@ The system prompt tells the model to prefer `edit_file` for changes to existing 
 
 - **Every call needs confirmation.** The prompt shows the exact command.
 - **Runs in the workspace root** through `sh -c`, so pipes and `&&` work. There is no persistent `cd`: each call starts in the root again, and the model writes `cd sub && …` when needed.
-- **API keys are removed from the environment** (`LLM_API_KEY`, `OPENAI_API_KEY`), so a command like `env` cannot leak them into the conversation or `session.json`.
+- **API keys are removed from the environment** (`LLM_API_KEY`, `OPENAI_API_KEY`), so a command like `env` cannot leak them into the conversation or the session files.
 - **Timeout**: 60 seconds by default, at most 600 (`timeout_seconds`). A command that never ends (a server, `watch`) would otherwise hang the agent.
 - **Ctrl+C stops the command.** Tools now receive the task's `context`. The command runs in its own process group, so cancelling or timing out kills the whole group, including child processes such as the test binary that `go test` starts.
 - **No stdin**: interactive commands get end-of-input instead of waiting forever.
@@ -420,17 +421,40 @@ Automatic consolidation was left out. With confirmation on every change, the use
 ## Session persistence: picking up after a restart
 
 ```bash
-./bin/example-agent        # new session
-./bin/example-agent -c     # resume the last session
+./bin/example-agent                         # new session
+./bin/example-agent -c                      # resume the most recent session
+./bin/example-agent -l                      # list saved sessions
+./bin/example-agent -r 2026-12-15_143005    # resume a specific session
 ```
 
-- After every turn, the whole history except the system prompt is written to `.agent/session.json` (written to a temporary file and renamed, so an interrupted write never corrupts it).
+- After every turn, the whole history except the system prompt is written to `.agent/sessions/<id>.json` (written to a temporary file and renamed, so an interrupted write never corrupts it).
 - `-c` reads the history back and places it after the **current** system prompt, so prompt changes and new long-term memories take effect. The last few messages are shown so you can see where you left off.
 - Session persistence keeps the full conversation (for finishing an unfinished task); long-term memory keeps distilled facts (for preferences across tasks). The two are independent.
 
-### What's inside `session.json`
+### Several sessions
 
-`session.json` is a JSON array of Chat Completions messages. It uses three roles:
+**Problem.** There used to be a single `.agent/session.json`. Starting without `-c` and finishing one turn overwrote it, so one forgotten flag lost a long conversation, and two topics in the same workspace could not be kept apart.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Keep one file, back up the previous one | Protects one generation; the second mistake still loses it |
+| Named sessions (`-s refactor`) | Asks the user to invent and remember names before they know a conversation is worth keeping |
+| A SQLite database | Queryable, but a dependency, and the JSON files are easy to read and delete by hand |
+| **One file per session, named by start time** | ✅ Nothing is ever overwritten; no names to invent; `-c` still means "the latest" |
+
+**How it works:**
+
+- Each start without `-c`/`-r` gets a new id from the current time, e.g. `2026-12-15_143005` (a suffix is added if two start in the same second). The file is created after the first turn, so starting and quitting leaves nothing behind.
+- `-c` resumes the session whose file changed most recently. `-r <id>` resumes a given one. A resumed session keeps saving to its own file.
+- `-l` lists sessions, newest first, with the time, message count and a title: the first user message, shortened. You recognize a conversation by what you asked, not by an id.
+- **Pruning:** only the 50 most recently used sessions are kept; older files are deleted when a new session is saved. Each file holds file contents the agent read, so unlimited growth would be a slow leak of disk space and data.
+- **Migration:** an old `.agent/session.json` is moved into `sessions/` once, with an id from its modification time, so `-c` still finds it.
+
+### What's inside a session file
+
+A session file is a JSON array of Chat Completions messages. It uses three roles:
 
 | role | What it is |
 | --- | --- |
@@ -467,7 +491,7 @@ after:  system, user(summary of 1–3), user4, …, user5 (current)
 Design choices:
 
 - **Cut only at a user message.** An `assistant` message with `tool_calls` must be followed by its `tool` results; cutting between them makes the API reject the request.
-- **The summary is a `user` message, not part of the system prompt.** It is saved in `session.json` and survives `-c`; the system prompt is rebuilt on every start.
+- **The summary is a `user` message, not part of the system prompt.** It is saved in the session file and survives `-c`; the system prompt is rebuilt on every start.
 - **Summaries roll.** The next compaction summarizes the old summary together with newer turns, so facts carry forward.
 - **Failures don't stop the task.** If the summary request fails, the agent says so and carries on with the uncompacted history.
 - **The rollback checkpoint moves.** `Run` rolls the history back on error; compaction removes messages before the checkpoint, so `Run` shifts it by the number removed.
@@ -548,8 +572,8 @@ Two holes were listed under known limitations. Both let something the user never
 
 ## Known limitations
 
-- Only one session is kept: after starting without `-c` and finishing one turn, the previous `session.json` is overwritten.
-- `session.json` contains file contents the agent read; don't commit it (`.agent/` is in `.gitignore`).
+- Only the 50 most recently used sessions are kept.
+- Session files contain file contents the agent read; don't commit them (`.agent/` is in `.gitignore`).
 - Token counts are estimates, so compaction may trigger a little early or late. Ollama's default context is 4096 tokens and silently cuts off anything beyond it: start it with a larger `OLLAMA_CONTEXT_LENGTH` and set `LLM_CONTEXT_TOKENS` to match.
 - A single task whose recent turns alone exceed the budget (for example, reading one huge file) cannot be compacted further.
 - All memories go into the system prompt, so many entries use up context. There is no automatic consolidation; old entries are removed with `forget`.
@@ -558,6 +582,5 @@ Two holes were listed under known limitations. Both let something the user never
 
 ## Next steps
 
-1. Keep several saved sessions instead of one.
-2. Run commands in a sandbox (container) so evals and unattended runs can allow more than an allow-list.
-3. Grow the eval set from real failures.
+1. Run commands in a sandbox (container) so evals and unattended runs can allow more than an allow-list.
+2. Grow the eval set from real failures.

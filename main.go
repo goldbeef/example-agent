@@ -11,7 +11,8 @@
 // Usage:
 //
 //	export LLM_API_KEY=...
-//	go run . [-c] [workspace dir, default: current dir]    -c resumes the last session
+//	go run . [-c | -r id | -l] [workspace dir, default: current dir]
+//	  -c resumes the most recent session, -r resumes a given one, -l lists saved sessions
 package main
 
 import (
@@ -35,9 +36,11 @@ import (
 )
 
 func main() {
-	resume := flag.Bool("c", false, "resume the last session")
+	resume := flag.Bool("c", false, "resume the most recent session")
+	resumeID := flag.String("r", "", "resume the session with this id (see -l)")
+	list := flag.Bool("l", false, "list saved sessions and exit")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: example-agent [-c] [workspace dir, default: current dir]")
+		fmt.Fprintln(os.Stderr, "usage: example-agent [-c | -r id | -l] [workspace dir, default: current dir]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -49,6 +52,16 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
+	}
+
+	// Sessions: one file per session in .agent/sessions/, so starting a new one never overwrites an old one.
+	sessions := agent.SessionStore{Dir: filepath.Join(root, ".agent", "sessions"), Keep: 50}
+	if _, err := sessions.MigrateLegacy(filepath.Join(root, ".agent", "session.json")); err != nil {
+		fmt.Fprintln(os.Stderr, "failed to migrate the old session file:", err)
+	}
+	if *list {
+		listSessions(sessions)
+		return
 	}
 
 	ws := agent.Workspace{Root: root}
@@ -156,24 +169,39 @@ func main() {
 	if memSection != "" {
 		memInfo = "loaded " + mem.Path
 	}
-	// Session persistence: saved to .agent/session.json after every turn, restored when started with -c.
-	sessionPath := filepath.Join(root, ".agent", "session.json")
-	sessionInfo := "new session (start with -c to resume the last one)"
-	if *resume {
-		n, err := a.LoadSession(sessionPath)
-		if err != nil {
-			fmt.Fprintln(os.Stderr, "failed to resume session:", err)
-			os.Exit(1)
+	// Session persistence: saved to .agent/sessions/<id>.json after every turn.
+	// -c resumes the most recent session, -r a given one; a resumed session keeps saving to its own file.
+	sessionID := sessions.NewID()
+	sessionInfo := "new session " + sessionID + " (-c resumes the latest, -l lists all)"
+	resumed := false
+	if *resume || *resumeID != "" {
+		id := *resumeID
+		if id == "" {
+			if id, err = sessions.Latest(); err != nil {
+				fmt.Fprintln(os.Stderr, "failed to list sessions:", err)
+				os.Exit(1)
+			}
 		}
-		sessionInfo = fmt.Sprintf("resumed the last session (%d messages)", n)
-		if n == 0 {
-			sessionInfo = "no previous session found; starting a new one"
+		if id == "" {
+			sessionInfo = "no saved session found; new session " + sessionID
+		} else {
+			if _, err := os.Stat(sessions.Path(id)); err != nil {
+				fmt.Fprintf(os.Stderr, "no session %q (use -l to list sessions)\n", id)
+				os.Exit(1)
+			}
+			n, err := a.LoadSession(sessions.Path(id))
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "failed to resume session:", err)
+				os.Exit(1)
+			}
+			sessionID, resumed = id, true
+			sessionInfo = fmt.Sprintf("resumed %s (%d messages)", id, n)
 		}
 	}
 
 	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\n  Context:   %d-token budget\n  Log:       %s\nType a task, or exit to quit.\n",
 		root, model, baseURL, memInfo, sessionInfo, contextTokens, logPath)
-	if *resume {
+	if resumed {
 		printRecent(a.Transcript(), 6)
 	}
 	// Ctrl+C: while a task runs, cancel just that task; at the prompt, quit as before.
@@ -232,8 +260,10 @@ func main() {
 			fmt.Println(usageLine(a.TaskUsage, a.SessionUsage, prices))
 		}
 		// Save after every turn, so Ctrl+C or a crash loses at most the turn in progress.
-		if err := a.SaveSession(sessionPath); err != nil {
+		if err := a.SaveSession(sessions.Path(sessionID)); err != nil {
 			fmt.Println("failed to save session:", err)
+		} else if err := sessions.Prune(sessionID); err != nil {
+			fmt.Println("failed to prune old sessions:", err)
 		}
 	}
 }
@@ -289,6 +319,24 @@ func commas(n int) string {
 		s = s[:i] + "," + s[i:]
 	}
 	return s
+}
+
+// listSessions prints the saved sessions, most recent first.
+func listSessions(store agent.SessionStore) {
+	list, err := store.List()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "failed to list sessions:", err)
+		os.Exit(1)
+	}
+	if len(list) == 0 {
+		fmt.Println("No saved sessions.")
+		return
+	}
+	fmt.Printf("%-22s %-16s %5s  %s\n", "ID", "LAST USED", "MSGS", "FIRST MESSAGE")
+	for _, s := range list {
+		fmt.Printf("%-22s %-16s %5d  %s\n", s.ID, s.Modified.Format("2006-01-02 15:04"), s.Messages, s.Title)
+	}
+	fmt.Println("\nResume one with: example-agent -r <ID>")
 }
 
 // printPlan shows the agent's plan as a checklist each time it changes.

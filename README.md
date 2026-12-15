@@ -9,7 +9,7 @@ A command-line AI agent written in Go, built to learn agent development. Ask it 
 - **Memory**:
   - Short-term: the history of the current conversation, compacted automatically when it gets too long.
   - Long-term: facts the model saves, removes and looks up with `remember` / `forget` / `recall`, kept across sessions.
-  - Session resume: `-c` continues the last conversation.
+  - Sessions: every conversation is saved; `-c` continues the latest, `-l` / `-r` list and pick older ones.
 - **Safety**: file tools only reach files inside the workspace (symlinks pointing outside are refused); every write, every command and every long-term memory needs your confirmation.
 
 ## Quick start
@@ -39,12 +39,14 @@ export LLM_API_KEY=sk-...   # never put the key in code or commit it
 ### Usage
 
 ```bash
-./bin/example-agent [-c] [workspace dir, default: current dir]
+./bin/example-agent [-c | -r id | -l] [workspace dir, default: current dir]
 ```
 
 | Argument | Effect |
 | --- | --- |
-| `-c` | Resume the last session and show its most recent messages |
+| `-c` | Resume the most recent session and show its last messages |
+| `-r id` | Resume a specific session |
+| `-l` | List saved sessions (id, last used, first message) and exit |
 | workspace dir | The only directory the agent can access |
 
 Things to try:
@@ -98,10 +100,10 @@ The agent keeps its data in the workspace's `.agent/` directory:
 | File | Contents |
 | --- | --- |
 | `.agent/memory.md` | Long-term memory, one entry per line. Safe to edit by hand |
-| `.agent/session.json` | The full history of the last session, used by `-c` |
+| `.agent/sessions/<id>.json` | One file per session (full history), used by `-c` / `-r`; the 50 most recently used are kept |
 | `.agent/log.jsonl` | Event log: every model call (tokens, duration) and tool call, one JSON object per line |
 
-`session.json` contains the contents of files the agent read, and the log contains parts of them. `.agent/` is in `.gitignore`; keep it that way.
+Session files contain the contents of files the agent read, and the log contains parts of them. `.agent/` is in `.gitignore`; keep it that way.
 
 ## Project layout
 
@@ -150,6 +152,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions.
 
-Ideas for later: multiple saved sessions, running commands in a sandbox, more eval cases.
+Ideas for later: running commands in a sandbox, more eval cases.

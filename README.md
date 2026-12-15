@@ -9,7 +9,7 @@ A command-line AI agent written in Go, built to learn agent development. Ask it 
   - Short-term: the history of the current conversation, compacted automatically when it gets too long.
   - Long-term: facts the model saves and looks up with `remember` / `recall`, kept across sessions.
   - Session resume: `-c` continues the last conversation.
-- **Safety**: only files inside the workspace are accessible; every write needs your confirmation.
+- **Safety**: file tools only reach files inside the workspace; every write and every command needs your confirmation.
 
 ## Quick start
 
@@ -83,6 +83,7 @@ URLs and model names change; check each provider's docs. The model must support 
 | `search` | Finds lines containing a string | No |
 | `write_file` | Writes a file's full content (new files, full rewrites) | **Yes** |
 | `edit_file` | Replaces one exact, unique piece of text in a file; the confirmation shows only the change | **Yes** |
+| `run_command` | Runs a shell command in the workspace (e.g. `go test ./...`); 60s timeout, API keys removed from its environment | **Yes, every command** |
 | `remember` | Saves a long-term memory | No |
 | `recall` | Looks up long-term memory | No |
 
@@ -104,6 +105,7 @@ The agent keeps its data in the workspace's `.agent/` directory:
 ├── agent/
 │   ├── agent.go        # The agent loop (the core)
 │   ├── tools.go        # File tools + workspace path restriction
+│   ├── command.go      # run_command: shell commands, confirmed, with timeout
 │   ├── memory.go       # Long-term memory
 │   ├── session.go      # Session persistence
 │   ├── context.go      # Context management: elide old tool outputs, summarize old turns
@@ -127,12 +129,11 @@ go test ./...
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`.
 
 To do, by priority:
 
-1. `run_command`: run commands such as `go test`
-2. A planning tool
-3. Observability: token usage, logs
-4. Evaluation (evals)
-5. Security fixes: symlink escape, confirmation for memory writes
+1. A planning tool
+2. Observability: token usage, logs
+3. Evaluation (evals)
+4. Security fixes: symlink escape, confirmation for memory writes

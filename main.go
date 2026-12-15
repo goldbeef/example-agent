@@ -101,7 +101,12 @@ func main() {
 		fmt.Printf("  🔧 %s %s\n", name, truncate(string(input), 120))
 	}
 	a.Confirm = func(name string, input json.RawMessage) bool {
-		if name == "edit_file" {
+		if name == "run_command" {
+			var in agent.CommandInput
+			_ = json.Unmarshal(input, &in)
+			fmt.Printf("  ⚠️  the agent wants to run a command in the workspace:\n    $ %s\n  Allow? [y/N] ",
+				strings.ReplaceAll(in.Command, "\n", "\n      "))
+		} else if name == "edit_file" {
 			var in agent.EditInput
 			_ = json.Unmarshal(input, &in)
 			fmt.Printf("  ⚠️  the agent wants to edit %s:\n%s\n%s\n  Allow? [y/N] ", in.Path,

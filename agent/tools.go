@@ -2,6 +2,7 @@ package agent
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -19,7 +20,8 @@ import (
 type Tool struct {
 	Def shared.FunctionDefinitionParam
 	// Run takes the raw JSON arguments the model produced and returns a text result for the model.
-	Run func(input json.RawMessage) (string, error)
+	// ctx is cancelled when the user presses Ctrl+C; long-running tools (run_command) must stop.
+	Run func(ctx context.Context, input json.RawMessage) (string, error)
 	// NeedsConfirm means a human must approve the call before it runs (writes).
 	NeedsConfirm bool
 }
@@ -121,6 +123,7 @@ func (w Workspace) Tools() []Tool {
 			Run:          w.editFile,
 			NeedsConfirm: true,
 		},
+		w.commandTool(),
 	}
 }
 
@@ -131,7 +134,7 @@ type EditInput struct {
 	NewText string `json:"new_text"`
 }
 
-func (w Workspace) listFiles(raw json.RawMessage) (string, error) {
+func (w Workspace) listFiles(_ context.Context, raw json.RawMessage) (string, error) {
 	in, err := decode[struct{ Path string }](raw)
 	if err != nil {
 		return "", err
@@ -158,7 +161,7 @@ func (w Workspace) listFiles(raw json.RawMessage) (string, error) {
 	return b.String(), nil
 }
 
-func (w Workspace) readFile(raw json.RawMessage) (string, error) {
+func (w Workspace) readFile(_ context.Context, raw json.RawMessage) (string, error) {
 	in, err := decode[struct{ Path string }](raw)
 	if err != nil {
 		return "", err
@@ -184,7 +187,7 @@ func (w Workspace) readFile(raw json.RawMessage) (string, error) {
 	return string(data), nil
 }
 
-func (w Workspace) search(raw json.RawMessage) (string, error) {
+func (w Workspace) search(_ context.Context, raw json.RawMessage) (string, error) {
 	in, err := decode[struct{ Query, Path string }](raw)
 	if err != nil {
 		return "", err
@@ -242,7 +245,7 @@ func (w Workspace) search(raw json.RawMessage) (string, error) {
 	return out, nil
 }
 
-func (w Workspace) writeFile(raw json.RawMessage) (string, error) {
+func (w Workspace) writeFile(_ context.Context, raw json.RawMessage) (string, error) {
 	in, err := decode[struct{ Path, Content string }](raw)
 	if err != nil {
 		return "", err
@@ -263,7 +266,7 @@ func (w Workspace) writeFile(raw json.RawMessage) (string, error) {
 	return fmt.Sprintf("wrote %s (%d bytes)", in.Path, len(in.Content)), nil
 }
 
-func (w Workspace) editFile(raw json.RawMessage) (string, error) {
+func (w Workspace) editFile(_ context.Context, raw json.RawMessage) (string, error) {
 	in, err := decode[EditInput](raw)
 	if err != nil {
 		return "", err

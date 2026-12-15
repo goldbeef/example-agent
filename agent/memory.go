@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -60,7 +61,7 @@ func (m Memory) Tools() []Tool {
 	}
 }
 
-func (m Memory) remember(raw json.RawMessage) (string, error) {
+func (m Memory) remember(_ context.Context, raw json.RawMessage) (string, error) {
 	in, err := decode[struct{ Fact string }](raw)
 	if err != nil {
 		return "", err
@@ -98,7 +99,7 @@ func (m Memory) remember(raw json.RawMessage) (string, error) {
 	return "saved: " + fact, nil
 }
 
-func (m Memory) recall(raw json.RawMessage) (string, error) {
+func (m Memory) recall(_ context.Context, raw json.RawMessage) (string, error) {
 	in, err := decode[struct{ Query string }](raw)
 	if err != nil {
 		return "", err

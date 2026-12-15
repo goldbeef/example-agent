@@ -14,11 +14,13 @@ example-agent/
 ├── agent/
 │   ├── agent.go        # The agent loop (the core)
 │   ├── tools.go        # File tools + workspace path restriction
+│   ├── command.go      # run_command + proc_*.go (process-group kill)
 │   ├── memory.go       # Long-term memory: remember / recall tools + loading at startup
 │   ├── session.go      # Session persistence: save / restore the history
 │   ├── context.go      # Context management: keep the history within a token budget
 │   ├── prompt.go       # System prompt
 │   ├── tools_test.go   # Tool tests
+│   ├── command_test.go # run_command tests
 │   ├── memory_test.go  # Long-term memory tests
 │   ├── session_test.go # Session persistence tests
 │   ├── context_test.go # Context management tests
@@ -131,7 +133,7 @@ Details:
   2. It appends an assistant message "[Interrupted by the user before the task was finished.]". The history then ends cleanly, and next turn the model knows what happened.
 - `Run` returns `context.Canceled`. The CLI prints "interrupted" and saves the session as usual.
 
-**Limits.** A write confirmation is a blocking read from the terminal: Ctrl+C during it marks the task cancelled, but the prompt waits for Enter (the answer is ignored and the task stops). Tool calls are not cancelled mid-way; they are local file operations and finish in milliseconds.
+**Limits.** A write confirmation is a blocking read from the terminal: Ctrl+C during it marks the task cancelled, but the prompt waits for Enter (the answer is ignored and the task stops). File tools are not cancelled mid-way; they finish in milliseconds. `run_command` is: Ctrl+C kills the running command.
 
 ## Trade-offs for portability
 
@@ -149,6 +151,7 @@ Details:
 | `search` | `query`, `path` (optional) | Finds lines containing a string, at most 100, skipping hidden directories | No |
 | `write_file` | `path`, `content` | Writes the full content, creating directories as needed | Yes |
 | `edit_file` | `path`, `old_text`, `new_text` | Replaces one exact, unique piece of text in a file | Yes |
+| `run_command` | `command`, `timeout_seconds` (optional) | Runs a shell command in the workspace; returns exit code and output | Yes |
 | `remember` | `fact` | Appends a fact to long-term memory (one line, at most 300 characters, de-duplicated) | No |
 | `recall` | `query` (optional) | Looks up long-term memory by keyword; with no keyword, returns everything | No |
 
@@ -174,6 +177,32 @@ Details:
 - Writes need confirmation, like `write_file`. The prompt shows only the change (`-` old lines, `+` new lines) with the file name, which is much easier to review than a whole file.
 
 The system prompt tells the model to prefer `edit_file` for changes to existing files and keep `write_file` for new files or full rewrites.
+
+### `run_command`: letting the agent check its own work
+
+**Problem.** The agent can change code but cannot tell whether the change works. The user has to run `go test` and paste the result back. With a command tool the agent can close the loop by itself: edit, run the tests, read the failure, fix.
+
+**Risk.** A shell command can do anything the user can: delete files outside the workspace, read secrets, send data over the network. The workspace path check does not help: `cat ~/.ssh/id_ed25519` is just a string. So the safety comes from the design, not the path check.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| No command tool | Safe, but the agent can never verify its work |
+| A fixed list of allowed commands (`go test`, `ls`…) run without asking | Hard to make safe: `go test` runs arbitrary test code, and `go run`, `make` or `npm test` run anything |
+| A sandbox (container, VM) | The real answer for unattended agents, but heavy for a learning project |
+| **Any command, but every one confirmed by the user** | ✅ The user sees the exact command before it runs; simple, and honest about the risk |
+
+**Rules:**
+
+- **Every call needs confirmation.** The prompt shows the exact command.
+- **Runs in the workspace root** through `sh -c`, so pipes and `&&` work. There is no persistent `cd`: each call starts in the root again, and the model writes `cd sub && …` when needed.
+- **API keys are removed from the environment** (`LLM_API_KEY`, `OPENAI_API_KEY`), so a command like `env` cannot leak them into the conversation or `session.json`.
+- **Timeout**: 60 seconds by default, at most 600 (`timeout_seconds`). A command that never ends (a server, `watch`) would otherwise hang the agent.
+- **Ctrl+C stops the command.** Tools now receive the task's `context`. The command runs in its own process group, so cancelling or timing out kills the whole group, including child processes such as the test binary that `go test` starts.
+- **No stdin**: interactive commands get end-of-input instead of waiting forever.
+- **Output**: stdout and stderr combined, as the user would see them in a terminal, prefixed with the exit code. Long output keeps the first 2,000 and last 8,000 characters, because errors and summaries are usually at the end.
+- **A failing command is not a tool error.** A non-zero exit code is a normal result ("exit code 1"), so the model can read the test failure and fix it. Only "could not start", a timeout or a cancellation are errors.
 
 ## How long-term memory works
 

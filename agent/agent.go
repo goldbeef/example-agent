@@ -203,5 +203,5 @@ func (a *Agent) callTool(ctx context.Context, name string, input json.RawMessage
 			return "", errors.New("cancelled by the user")
 		}
 	}
-	return tool.Run(input)
+	return tool.Run(ctx, input)
 }

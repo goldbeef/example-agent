@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"path/filepath"
 	"strings"
@@ -12,7 +13,7 @@ func runMem(t *testing.T, m Memory, name string, input any) string {
 	raw, _ := json.Marshal(input)
 	for _, tool := range m.Tools() {
 		if tool.Def.Name == name {
-			out, err := tool.Run(raw)
+			out, err := tool.Run(context.Background(), raw)
 			if err != nil {
 				return "ERR " + err.Error()
 			}

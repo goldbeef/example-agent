@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -13,7 +14,7 @@ func run(t *testing.T, ws Workspace, name string, input any) (string, error) {
 	raw, _ := json.Marshal(input)
 	for _, tool := range ws.Tools() {
 		if tool.Def.Name == name {
-			return tool.Run(raw)
+			return tool.Run(context.Background(), raw)
 		}
 	}
 	t.Fatalf("no tool %s", name)

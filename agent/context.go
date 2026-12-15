@@ -72,9 +72,11 @@ func (a *Agent) compact(ctx context.Context) int {
 	before := a.estimateTokens()
 
 	// Step 1: elide old tool outputs.
-	elided := a.elideToolResults()
+	originals := a.elideToolResults()
+	elided := len(originals) > 0
 	if elided {
 		a.lastPromptTokens = 0 // the real usage no longer matches the history
+		a.archive(ArchiveEntry{Kind: "elide", Messages: originals})
 	}
 	removed := 0
 	if roughTokens(a.messages) > threshold {
@@ -87,7 +89,7 @@ func (a *Agent) compact(ctx context.Context) int {
 	}
 	if elided || removed > 0 {
 		note := fmt.Sprintf("context compacted: ~%d → ~%d tokens", before, roughTokens(a.messages))
-		a.logEvent("compact", map[string]any{"note": note, "tools_elided": elided, "messages_summarized": removed})
+		a.logEvent("compact", map[string]any{"note": note, "tools_elided": len(originals), "messages_summarized": removed})
 		if a.OnCompact != nil {
 			a.OnCompact(note)
 		}
@@ -96,8 +98,8 @@ func (a *Agent) compact(ctx context.Context) int {
 }
 
 // elideToolResults replaces long tool outputs that the model has already responded to,
-// except the most recent keepToolResults of them. It reports whether anything changed.
-func (a *Agent) elideToolResults() bool {
+// except the most recent keepToolResults of them. It returns the original messages it replaced.
+func (a *Agent) elideToolResults() []openai.ChatCompletionMessageParamUnion {
 	lastAssistant := -1
 	for i, m := range a.messages {
 		if inspect(m).Role == "assistant" {
@@ -111,19 +113,19 @@ func (a *Agent) elideToolResults() bool {
 		}
 	}
 	if len(seen) <= keepToolResults {
-		return false
+		return nil
 	}
-	changed := false
+	var originals []openai.ChatCompletionMessageParamUnion
 	for _, i := range seen[:len(seen)-keepToolResults] {
 		info := inspect(a.messages[i])
 		if len([]rune(info.Text)) < elideMinChars {
 			continue
 		}
+		originals = append(originals, a.messages[i])
 		// The tool_call_id must stay: every tool call needs a matching tool message.
 		a.messages[i] = openai.ToolMessage(elidedText, info.ToolCallID)
-		changed = true
 	}
-	return changed
+	return originals
 }
 
 // summarize replaces everything between the system prompt and the last keepTurns user turns
@@ -160,7 +162,9 @@ func (a *Agent) summarize(ctx context.Context) (int, error) {
 	}
 
 	// A user message, so it is saved with the session (the system prompt is not).
-	summary := openai.UserMessage(summaryPrefix + resp.Choices[0].Message.Content)
+	text := resp.Choices[0].Message.Content
+	a.archive(ArchiveEntry{Kind: "summarize", Summary: text, Messages: a.messages[1:cut]})
+	summary := openai.UserMessage(summaryPrefix + text)
 	kept := append([]openai.ChatCompletionMessageParamUnion{a.messages[0], summary}, a.messages[cut:]...)
 	removed := len(a.messages) - len(kept)
 	a.messages = kept

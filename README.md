@@ -101,6 +101,7 @@ The agent keeps its data in the workspace's `.agent/` directory:
 | --- | --- |
 | `.agent/memory.md` | Long-term memory, one entry per line. Safe to edit by hand. Sent with every request, so keep it short: startup warns when it passes 10% of the context budget |
 | `.agent/sessions/<id>.json` | One file per session (full history), used by `-c` / `-r`; the 50 most recently used are kept |
+| `.agent/sessions/<id>.archive.jsonl` | What context compaction removed from that session, in full (one JSON line per step); for people, never read by the agent |
 | `.agent/log.jsonl` | Event log: every model call (tokens, duration) and tool call, one JSON object per line |
 
 Session files contain the contents of files the agent read, and the log contains parts of them. `.agent/` is in `.gitignore`; keep it that way.

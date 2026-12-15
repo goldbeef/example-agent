@@ -49,7 +49,7 @@ func roles(msgs []openai.ChatCompletionMessageParamUnion) string {
 func TestElideToolResults(t *testing.T) {
 	a := New(openai.NewClient(), "m", "sys", nil)
 	a.messages = append(a.messages, history(t, 5)...)
-	if !a.elideToolResults() {
+	if len(a.elideToolResults()) == 0 {
 		t.Fatal("expected old tool outputs to be elided")
 	}
 	var elided, kept int
@@ -115,6 +115,8 @@ func TestRunCompacts(t *testing.T) {
 	a.ContextLimit = 1000
 	var notes []string
 	a.OnCompact = func(n string) { notes = append(notes, n) }
+	var archived []ArchiveEntry
+	a.Archive = func(e ArchiveEntry) error { archived = append(archived, e); return nil }
 
 	reply, err := a.Run(context.Background(), "question 5")
 	if err != nil || reply != "done" {
@@ -129,6 +131,47 @@ func TestRunCompacts(t *testing.T) {
 	if a.lastPromptTokens != 123 {
 		t.Errorf("lastPromptTokens = %d, want the usage reported by the API", a.lastPromptTokens)
 	}
+
+	// Both steps were archived with the full originals, before they were replaced.
+	if len(archived) != 2 || archived[0].Kind != "elide" || archived[1].Kind != "summarize" {
+		t.Fatalf("archived = %+v, want elide then summarize", archived)
+	}
+	if e := archived[0]; len(e.Messages) != 1 || inspect(e.Messages[0]).Text != strings.Repeat("x", 3000) {
+		t.Errorf("elide archive does not hold the original tool output")
+	}
+	if e := archived[1]; e.Summary != "The user asked questions 1-4." || roles(e.Messages) !=
+		"user,assistant,tool,assistant,user,assistant,tool,assistant,user,assistant,tool,assistant" {
+		t.Errorf("summarize archive: summary=%q roles=%s", e.Summary, roles(e.Messages))
+	}
+	if e := archived[1]; inspect(e.Messages[0]).Text != "question 1" || e.Time.IsZero() {
+		t.Errorf("summarize archive should start at question 1 and carry a time")
+	}
+}
+
+// TestArchiveFailureDoesNotBlock: a failing archive is reported, and compaction still happens.
+func TestArchiveFailureDoesNotBlock(t *testing.T) {
+	a := New(openai.NewClient(), "m", "sys", nil)
+	a.messages = append(a.messages, history(t, 5)...)
+	a.ContextLimit = 6000 // eliding is enough, so no summary request is made
+	var notes []string
+	a.OnCompact = func(n string) { notes = append(notes, n) }
+	a.Archive = func(ArchiveEntry) error { return fmt.Errorf("disk full") }
+
+	a.compact(context.Background())
+	if !strings.Contains(strings.Join(notes, "|"), "archiving failed") {
+		t.Errorf("notes = %v, want an archiving failure", notes)
+	}
+	if strings.Contains(strings.Join(notes, "|"), "summarizing") {
+		t.Errorf("a summary was attempted; the budget should make eliding enough: %v", notes)
+	}
+	if !strings.Contains(roughJSON(a.messages), elidedText) {
+		t.Error("compaction did not happen")
+	}
+}
+
+func roughJSON(msgs []openai.ChatCompletionMessageParamUnion) string {
+	data, _ := json.Marshal(msgs)
+	return string(data)
 }
 
 // TestNoCompactUnderBudget: with a large budget nothing changes and no extra request is made.

@@ -47,6 +47,16 @@ func TestSessionStore(t *testing.T) {
 		t.Errorf("latest = %q", id)
 	}
 
+	// Archives sit next to the sessions but are not sessions themselves.
+	for _, id := range []string{"old", "mid"} {
+		if err := AppendArchive(store.ArchivePath(id), ArchiveEntry{Kind: "elide", Messages: []openai.ChatCompletionMessageParamUnion{openai.UserMessage("x")}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if list, _ := store.List(); len(list) != 3 {
+		t.Errorf("archives must not be listed as sessions: %d entries", len(list))
+	}
+
 	// Prune keeps the 2 most recent, and never the current session even if it is old.
 	if err := store.Prune("old"); err != nil {
 		t.Fatal(err)
@@ -55,6 +65,13 @@ func TestSessionStore(t *testing.T) {
 		if _, err := os.Stat(store.Path(id)); (err == nil) != want {
 			t.Errorf("after prune, %s exists = %v, want %v", id, err == nil, want)
 		}
+	}
+	// A pruned session takes its archive with it; a kept one keeps it.
+	if _, err := os.Stat(store.ArchivePath("mid")); err == nil {
+		t.Error("archive of the pruned session is still there")
+	}
+	if _, err := os.Stat(store.ArchivePath("old")); err != nil {
+		t.Error("archive of the kept session was removed")
 	}
 }
 

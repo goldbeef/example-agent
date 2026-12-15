@@ -33,6 +33,11 @@ const idLayout = "2006-01-02_150405"
 // Path returns the file of session id.
 func (s SessionStore) Path(id string) string { return filepath.Join(s.Dir, id+".json") }
 
+// ArchivePath returns the file holding what compaction removed from session id (see archive.go).
+func (s SessionStore) ArchivePath(id string) string {
+	return filepath.Join(s.Dir, id+".archive.jsonl")
+}
+
 // NewID returns an unused id based on the current time.
 func (s SessionStore) NewID() string {
 	base := time.Now().Format(idLayout)
@@ -103,8 +108,10 @@ func (s SessionStore) Prune(keepID string) error {
 			kept++
 			continue
 		}
-		if err := os.Remove(s.Path(info.ID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
+		for _, p := range []string{s.Path(info.ID), s.ArchivePath(info.ID)} {
+			if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
 		}
 	}
 	return nil

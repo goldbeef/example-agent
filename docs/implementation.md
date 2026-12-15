@@ -20,6 +20,7 @@ example-agent/
 │   ├── session.go      # Session persistence: save / restore the history
 │   ├── sessions.go     # One file per session: list, latest, prune, migrate
 │   ├── context.go      # Context management: keep the history within a token budget
+│   ├── archive.go      # Keeps what compaction removes in <session>.archive.jsonl
 │   ├── observe.go      # Token usage and the JSON Lines event log
 │   ├── prompt.go       # System prompt
 │   ├── tools_test.go   # Tool tests
@@ -550,6 +551,43 @@ The chosen design runs the cheap step first and the expensive step only if the c
 | About 3 bytes of JSON per token | Errs on the high side for both English (≈4) and Chinese (≈3), so compaction fires early rather than late; the API's real `usage` corrects it every turn |
 
 **Why the summary is a `user` message.** The system prompt is rebuilt on every start and is not saved, so a summary there would vanish on `-c`. An `assistant` message would put words in the model's mouth. A `user` message marked as an automatic summary is honest about where it came from and is saved with the session.
+
+### Archive before compacting
+
+**Problem.** Compaction only changes the history in memory, but the session file is overwritten with that history after every task. So once a session is compacted, the elided tool outputs and the summarized turns are gone for good. `.agent/log.jsonl` cannot bring them back: it clips every text to 500 characters.
+
+**Design.** Before the history is changed, the messages that are about to be replaced are appended to a second file next to the session:
+
+```
+.agent/sessions/2026-12-15_101500.json           # what the model sees (compacted); used by -c / -r
+.agent/sessions/2026-12-15_101500.archive.jsonl  # what compaction removed, in full; never read by the agent
+```
+
+The archive is JSON Lines, one line per compaction step:
+
+```json
+{"time":"…","kind":"elide","messages":[ …the original tool messages… ]}
+{"time":"…","kind":"summarize","summary":"…","messages":[ …the turns that were summarized… ]}
+```
+
+Messages are stored in the same Chat Completions format as the session file, so they can be read with the same tools (for example `jq`). The `summary` field links each summarized block to the text that replaced it.
+
+Design choices:
+
+| Choice | Why |
+| --- | --- |
+| A separate file, not a bigger session file | The session file stays small and is what gets sent to the model; the archive is only for people |
+| Append-only JSON Lines | Each step is written once and never rewritten; an interrupted write damages at most the last line |
+| One line per step, with `kind` | Elided tool outputs and summarized turns are different things; the line says which |
+| Summaries are archived only after they succeed | If the summary call fails, nothing is removed, so there is nothing to archive |
+| A failed archive write does not stop compaction | The context limit is hard: a request over the limit fails. Archiving is best-effort; the failure is shown and logged |
+| The agent never reads the archive | The model works from the session file; the archive is for audit, debugging and recovering a detail by hand |
+| Pruned together with the session | When an old session is deleted (keep 50), its archive goes too |
+| Permissions `0600` | It may hold file contents, like the session file |
+
+Nested archives are normal: a later summary can cover an earlier summary or an elided placeholder. The originals of those are already in earlier lines of the archive, so nothing is lost.
+
+The `Agent` does not know about files: it calls an `Archive` callback, and `main.go` points it at the session's archive file. A resumed session keeps appending to the same archive.
 
 ## Security fixes: symlinks and memory writes
 

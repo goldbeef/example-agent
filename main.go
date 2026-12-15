@@ -200,6 +200,10 @@ func main() {
 		}
 	}
 
+	// Before compaction replaces messages, keep the originals in <session>.archive.jsonl.
+	archivePath := sessions.ArchivePath(sessionID)
+	a.Archive = func(e agent.ArchiveEntry) error { return agent.AppendArchive(archivePath, e) }
+
 	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\n  Context:   %d-token budget\n  Log:       %s\n",
 		root, model, baseURL, memInfo, sessionInfo, contextTokens, logPath)
 	if memWarning != "" {

@@ -34,6 +34,8 @@ type Agent struct {
 	ContextLimit int
 	// OnCompact is called with a short note whenever the history is compacted.
 	OnCompact func(note string)
+	// Archive, if set, receives the messages compaction is about to replace, before they are gone (see archive.go).
+	Archive func(ArchiveEntry) error
 
 	// Log, if set, receives observability events (task_start, model_call, tool_call, compact, task_end).
 	Log func(event string, fields map[string]any)

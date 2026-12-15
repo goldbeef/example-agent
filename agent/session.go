@@ -60,26 +60,12 @@ type Entry struct {
 func (a *Agent) Transcript() []Entry {
 	var out []Entry
 	for _, m := range a.messages[1:] {
-		// Round-trip through JSON into a generic struct instead of handling each SDK union type.
-		raw, err := json.Marshal(m)
-		if err != nil {
-			continue
+		info := inspect(m)
+		if info.Text != "" {
+			out = append(out, Entry{info.Role, info.Text})
 		}
-		var msg struct {
-			Role      string          `json:"role"`
-			Content   json.RawMessage `json:"content"`
-			ToolCalls []struct {
-				Function struct{ Name, Arguments string } `json:"function"`
-			} `json:"tool_calls"`
-		}
-		if json.Unmarshal(raw, &msg) != nil {
-			continue
-		}
-		if text := contentText(msg.Content); text != "" {
-			out = append(out, Entry{msg.Role, text})
-		}
-		for _, tc := range msg.ToolCalls {
-			out = append(out, Entry{msg.Role, "🔧 " + tc.Function.Name + " " + tc.Function.Arguments})
+		for _, call := range info.Calls {
+			out = append(out, Entry{info.Role, "🔧 " + call})
 		}
 	}
 	return out

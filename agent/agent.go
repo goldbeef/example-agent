@@ -26,6 +26,15 @@ type Agent struct {
 	Confirm func(toolName string, input json.RawMessage) bool
 	// OnToolCall is called on every tool call, to show what the agent is doing (observability).
 	OnToolCall func(name string, input json.RawMessage)
+
+	// ContextLimit is the token budget for the history; it is compacted at 75% of it (see context.go). 0 disables.
+	ContextLimit int
+	// OnCompact is called with a short note whenever the history is compacted.
+	OnCompact func(note string)
+
+	// Real prompt size reported by the last API response, and the history length it covered.
+	lastPromptTokens int
+	lastCount        int
 }
 
 // New creates an agent. system is the system prompt (usually SystemPrompt plus long-term memory).
@@ -51,6 +60,9 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 	a.messages = append(a.messages, openai.UserMessage(userInput))
 
 	for turn := 0; turn < a.MaxTurns; turn++ {
+		// 0. Keep the history within budget. Compaction removes old messages, so shift the checkpoint too.
+		checkpoint -= a.compact(ctx)
+
 		// 1. Call the model with the tool definitions and the full history.
 		//    Only basic parameters that every compatible API supports, for portability.
 		resp, err := a.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
@@ -66,6 +78,7 @@ func (a *Agent) Run(ctx context.Context, userInput string) (string, error) {
 			a.messages = a.messages[:checkpoint]
 			return "", errors.New("the model returned no choices")
 		}
+		a.lastPromptTokens, a.lastCount = int(resp.Usage.PromptTokens), len(a.messages)
 		choice := resp.Choices[0]
 		msg := choice.Message
 

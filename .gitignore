@@ -13,5 +13,6 @@ b.txt
 
 # Local secrets: never commit
 key.txt
+llm_env.sh
 *.key
 .env

@@ -5,7 +5,7 @@ A command-line AI agent written in Go, built to learn agent development. Ask it 
 - **Hand-written agent loop**: no agent framework; the core is `Run` in `agent/agent.go`, about 50 lines.
 - **OpenAI-compatible API**: uses the Chat Completions format. Environment variables switch it to OpenAI, DeepSeek, Qwen, Kimi or a free local Ollama model.
 - **Memory**:
-  - Short-term: the full history of the current conversation.
+  - Short-term: the history of the current conversation, compacted automatically when it gets too long.
   - Long-term: facts the model saves and looks up with `remember` / `recall`, kept across sessions.
   - Session resume: `-c` continues the last conversation.
 - **Safety**: only files inside the workspace are accessible; every write needs your confirmation.
@@ -60,7 +60,8 @@ Type `exit` to quit.
 | --- | --- | --- |
 | `LLM_BASE_URL` | Compatible API base URL | `https://api.openai.com/v1` |
 | `LLM_API_KEY` | API key | Falls back to `OPENAI_API_KEY` |
-| `LLM_MODEL` | Model name | `gpt-5.5` |
+| `LLM_MODEL` | Model name | `gpt-5.1` |
+| `LLM_CONTEXT_TOKENS` | Token budget for the history; it is compacted at 75% of it. With Ollama, set it to match `OLLAMA_CONTEXT_LENGTH` | `32000` |
 
 | Service | `LLM_BASE_URL` |
 | --- | --- |
@@ -103,6 +104,7 @@ The agent keeps its data in the workspace's `.agent/` directory:
 │   ├── tools.go        # File tools + workspace path restriction
 │   ├── memory.go       # Long-term memory
 │   ├── session.go      # Session persistence
+│   ├── context.go      # Context management: elide old tool outputs, summarize old turns
 │   ├── prompt.go       # System prompt
 │   └── *_test.go       # Tests (a fake server stands in for the model; no API key needed)
 └── docs/
@@ -123,16 +125,15 @@ go test ./...
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management.
 
 To do, by priority:
 
-1. Context management: truncate or summarize the history when it gets too long
-2. Streaming output
-3. Ctrl+C cancels only the current task instead of quitting
-4. `edit_file`: change part of a file
-5. `run_command`: run commands such as `go test`
-6. A planning tool
-7. Observability: token usage, logs
-8. Evaluation (evals)
-9. Security fixes: symlink escape, confirmation for memory writes
+1. Streaming output
+2. Ctrl+C cancels only the current task instead of quitting
+3. `edit_file`: change part of a file
+4. `run_command`: run commands such as `go test`
+5. A planning tool
+6. Observability: token usage, logs
+7. Evaluation (evals)
+8. Security fixes: symlink escape, confirmation for memory writes

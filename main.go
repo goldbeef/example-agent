@@ -4,7 +4,8 @@
 //
 //	LLM_BASE_URL  API base URL, default OpenAI (https://api.openai.com/v1)
 //	LLM_API_KEY   API key; falls back to OPENAI_API_KEY if unset
-//	LLM_MODEL     model name, default gpt-5.5
+//	LLM_MODEL     model name, default gpt-5.1
+//	LLM_CONTEXT_TOKENS  token budget for the history, default 32000 (compacted at 75%)
 //
 // Usage:
 //
@@ -20,6 +21,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/openai/openai-go/v3"
@@ -47,7 +49,7 @@ func main() {
 
 	ws := agent.Workspace{Root: root}
 	baseURL := getenv("LLM_BASE_URL", "https://api.openai.com/v1")
-	model := getenv("LLM_MODEL", "gpt-5.5")
+	model := getenv("LLM_MODEL", "gpt-5.1")
 	opts := []option.RequestOption{option.WithBaseURL(baseURL)}
 	if key := os.Getenv("LLM_API_KEY"); key != "" {
 		opts = append(opts, option.WithAPIKey(key))
@@ -61,6 +63,13 @@ func main() {
 	}
 	tools := append(ws.Tools(), mem.Tools()...)
 	a := agent.New(openai.NewClient(opts...), model, agent.SystemPrompt+memSection, tools)
+	contextTokens, err := strconv.Atoi(getenv("LLM_CONTEXT_TOKENS", "32000"))
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "LLM_CONTEXT_TOKENS must be a number:", err)
+		os.Exit(1)
+	}
+	a.ContextLimit = contextTokens
+	a.OnCompact = func(note string) { fmt.Println("  🗜️  " + note) }
 
 	stdin := bufio.NewReader(os.Stdin)
 	readLine := func() (string, bool) {
@@ -102,8 +111,8 @@ func main() {
 		}
 	}
 
-	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\nType a task, or exit to quit.\n",
-		root, model, baseURL, memInfo, sessionInfo)
+	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\n  Context:   %d-token budget\nType a task, or exit to quit.\n",
+		root, model, baseURL, memInfo, sessionInfo, contextTokens)
 	if *resume {
 		printRecent(a.Transcript(), 6)
 	}

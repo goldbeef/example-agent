@@ -16,10 +16,12 @@ example-agent/
 │   ├── tools.go        # File tools + workspace path restriction
 │   ├── memory.go       # Long-term memory: remember / recall tools + loading at startup
 │   ├── session.go      # Session persistence: save / restore the history
+│   ├── context.go      # Context management: keep the history within a token budget
 │   ├── prompt.go       # System prompt
 │   ├── tools_test.go   # Tool tests
 │   ├── memory_test.go  # Long-term memory tests
 │   ├── session_test.go # Session persistence tests
+│   ├── context_test.go # Context management tests
 │   └── agent_test.go   # Full loop against a fake Chat Completions server
 └── docs/
 ```
@@ -30,7 +32,8 @@ example-agent/
 | --- | --- | --- |
 | `LLM_BASE_URL` | Compatible API base URL | `https://api.openai.com/v1` |
 | `LLM_API_KEY` | API key | Falls back to `OPENAI_API_KEY` |
-| `LLM_MODEL` | Model name | `gpt-5.5` |
+| `LLM_MODEL` | Model name | `gpt-5.1` |
+| `LLM_CONTEXT_TOKENS` | Token budget for the history (compacted at 75%) | `32000` |
 
 Base URLs of common services (names and URLs change; check each provider's docs; the model must support tool calling):
 
@@ -145,12 +148,41 @@ user → assistant(tool_calls) → tool → … → assistant(answer)
 
 A fourth role, `system` (the system prompt), is deliberately **not** saved. On `-c`, the history is placed after the current system prompt plus the latest long-term memory. So the model actually receives `system` + every message in the file.
 
+## Context management: keeping the history within budget
+
+Chat Completions is stateless: every request sends the whole history, so it grows with every turn until it no longer fits in the model's context window, and each turn costs more than the last. `agent/context.go` keeps it within `LLM_CONTEXT_TOKENS`.
+
+**When**: before every model call (also between tool calls inside one task), if the estimated size is over 75% of the budget.
+
+**How big is the history?** The API reports the real prompt size in `usage.prompt_tokens`. The agent keeps that number from the last response and adds a rough estimate (about 3 bytes of JSON per token) for messages added since. When there is no real number yet, for example right after `-c`, it estimates everything.
+
+**Two steps, cheapest first:**
+
+1. **Elide old tool outputs.** Tool outputs (usually file contents) are the biggest messages, and once the model has acted on them it rarely needs them again. Long outputs the model has already answered are replaced with a placeholder telling it to call the tool again if needed; the 3 most recent are kept. No model call needed. The `tool_call_id` stays, because every tool call must have a matching tool message.
+2. **Summarize old turns.** If that is not enough, everything before the last 2 user turns is sent to the model as plain text with a "summarize this" prompt. The result replaces those messages as a single `user` message starting with `[Summary of the earlier conversation…]`.
+
+```
+before: system, user1, assistant, tool, assistant, user2, …, user4, …, user5 (current)
+after:  system, user(summary of 1–3), user4, …, user5 (current)
+```
+
+Design choices:
+
+- **Cut only at a user message.** An `assistant` message with `tool_calls` must be followed by its `tool` results; cutting between them makes the API reject the request.
+- **The summary is a `user` message, not part of the system prompt.** It is saved in `session.json` and survives `-c`; the system prompt is rebuilt on every start.
+- **Summaries roll.** The next compaction summarizes the old summary together with newer turns, so facts carry forward.
+- **Failures don't stop the task.** If the summary request fails, the agent says so and carries on with the uncompacted history.
+- **The rollback checkpoint moves.** `Run` rolls the history back on error; compaction removes messages before the checkpoint, so `Run` shifts it by the number removed.
+
+Trade-off: a summary loses detail. The agent may need to re-read a file it read earlier, which is cheaper than overflowing the context.
+
 ## Known limitations
 
 - A symlink inside the workspace that points outside it lets the model read files outside the workspace.
 - Only one session is kept: after starting without `-c` and finishing one turn, the previous `session.json` is overwritten.
 - `session.json` contains file contents the agent read; don't commit it (`.agent/` is in `.gitignore`).
-- History only grows. Ollama's default context is 4096 tokens, and anything beyond it is silently cut off.
+- Token counts are estimates, so compaction may trigger a little early or late. Ollama's default context is 4096 tokens and silently cuts off anything beyond it: start it with a larger `OLLAMA_CONTEXT_LENGTH` and set `LLM_CONTEXT_TOKENS` to match.
+- A single task whose recent turns alone exceed the budget (for example, reading one huge file) cannot be compacted further.
 - Long-term memory is append-only, with no delete tool; fix mistakes by editing `.agent/memory.md` by hand. All memories go into the system prompt, so many entries use up context.
 - `remember` needs no human confirmation: misleading text inside a file could trick the model into saving a false memory (the prompt warns the model, but that is not a complete defense).
 - Small models, especially small local ones, vary widely at tool calling: they may send malformed arguments or not call tools at all.
@@ -158,4 +190,3 @@ A fourth role, `system` (the system prompt), is deliberately **not** saved. On `
 ## Next steps
 
 1. Add a `forget` tool for long-term memory, or let the model consolidate memories when there are too many.
-2. Truncate or summarize the history when it gets too long.

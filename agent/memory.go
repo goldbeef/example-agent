@@ -56,6 +56,16 @@ func (m Memory) Tools() []Tool {
 			NeedsConfirm: true,
 		},
 		{
+			Def: tool("forget",
+				"Remove one entry from long-term memory: the entry containing the given text (case-insensitive). "+
+					"Use it when the user asks you to forget something, or when a saved fact is outdated or wrong (then remember the corrected fact). "+
+					"If several entries match, nothing is removed and the matches are listed; retry with more specific text. The user is asked to confirm first.",
+				schema(map[string]any{"text": str("Text that appears in exactly one memory entry")}, "text")),
+			Run: m.forget,
+			// Deleting persistent memory changes every future session, so it needs the user's yes too.
+			NeedsConfirm: true,
+		},
+		{
 			Def: tool("recall",
 				"Look up facts in long-term memory that contain a keyword; with no keyword, return all memories.",
 				schema(map[string]any{"query": str("Keyword (optional)")})),
@@ -128,4 +138,70 @@ func (m Memory) recall(_ context.Context, raw json.RawMessage) (string, error) {
 		return "no matching memories", nil
 	}
 	return strings.Join(hits, "\n"), nil
+}
+
+// Matches returns the memory entries that contain text (case-insensitive).
+// The CLI uses it to show the user exactly what forget would remove.
+func (m Memory) Matches(text string) ([]string, error) {
+	mem, err := m.Load()
+	if err != nil || mem == "" {
+		return nil, err
+	}
+	q := strings.ToLower(strings.TrimSpace(text))
+	if q == "" {
+		return nil, nil
+	}
+	var hits []string
+	for _, line := range strings.Split(mem, "\n") {
+		if strings.Contains(strings.ToLower(line), q) {
+			hits = append(hits, line)
+		}
+	}
+	return hits, nil
+}
+
+func (m Memory) forget(_ context.Context, raw json.RawMessage) (string, error) {
+	in, err := decode[struct{ Text string }](raw)
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(in.Text) == "" {
+		return "", errors.New("text must not be empty")
+	}
+	hits, err := m.Matches(in.Text)
+	if err != nil {
+		return "", err
+	}
+	switch len(hits) {
+	case 0:
+		return "no memory entry contains that text; nothing removed", nil
+	case 1:
+	default:
+		return "", fmt.Errorf("%d entries match; nothing removed. Retry with text that matches only one:\n%s",
+			len(hits), strings.Join(hits, "\n"))
+	}
+
+	mem, err := m.Load()
+	if err != nil {
+		return "", err
+	}
+	var kept []string
+	for _, line := range strings.Split(mem, "\n") {
+		if line != hits[0] {
+			kept = append(kept, line)
+		}
+	}
+	content := ""
+	if len(kept) > 0 {
+		content = strings.Join(kept, "\n") + "\n"
+	}
+	// Write a temporary file and rename it, so an interruption never leaves half a memory file.
+	tmp := m.Path + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+		return "", err
+	}
+	if err := os.Rename(tmp, m.Path); err != nil {
+		return "", err
+	}
+	return "removed: " + hits[0], nil
 }

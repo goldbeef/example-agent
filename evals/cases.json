@@ -272,5 +272,30 @@
       ],
       "compacted": true
     }
+  },
+  {
+    "name": "forget-correct",
+    "prompt": "I've changed my mind: I prefer spaces over tabs now. Please update what you remember about this.",
+    "files": {
+      "README.md": "Project.\n"
+    },
+    "memory": "- [2026-12-01] The user prefers tabs over spaces\n- [2026-12-02] The project's release branch is called stable-v2\n",
+    "check": {
+      "tools_used": [
+        "forget",
+        "remember"
+      ],
+      "files": {
+        ".agent/memory.md": {
+          "contains": [
+            "stable-v2",
+            "spaces"
+          ],
+          "not_contains": [
+            "prefers tabs over spaces"
+          ]
+        }
+      }
+    }
   }
 ]

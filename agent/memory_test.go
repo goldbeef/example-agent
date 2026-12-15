@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -57,11 +58,50 @@ func TestMemory(t *testing.T) {
 	}
 }
 
-// TestRememberNeedsConfirm: a saved fact reaches every future session, so the user must approve it.
+// TestRememberNeedsConfirm: saving or removing a fact changes every future session, so the user must approve it.
 func TestRememberNeedsConfirm(t *testing.T) {
 	for _, tool := range (Memory{Path: "unused"}).Tools() {
-		if want := tool.Def.Name == "remember"; tool.NeedsConfirm != want {
+		if want := tool.Def.Name == "remember" || tool.Def.Name == "forget"; tool.NeedsConfirm != want {
 			t.Errorf("%s: NeedsConfirm = %v, want %v", tool.Def.Name, tool.NeedsConfirm, want)
 		}
+	}
+}
+
+func TestForget(t *testing.T) {
+	m := Memory{Path: filepath.Join(t.TempDir(), "memory.md")}
+	os.WriteFile(m.Path, []byte("- [2026-12-01] The user prefers tabs\n- [2026-12-02] Release branch is stable-v2\n- [2026-12-03] Tests use table-driven style\n"), 0o644)
+	forget := func(text string) (string, error) {
+		raw, _ := json.Marshal(map[string]string{"text": text})
+		return m.forget(context.Background(), raw)
+	}
+
+	// Several matches: nothing removed, matches listed.
+	_, err := forget("2026-12")
+	if err == nil || !strings.Contains(err.Error(), "3 entries match") || !strings.Contains(err.Error(), "stable-v2") {
+		t.Errorf("ambiguous: err = %v", err)
+	}
+	if hits, _ := m.Matches(""); hits != nil {
+		t.Errorf("empty text should match nothing, got %v", hits)
+	}
+	// Exactly one match (case-insensitive): that line goes, the rest stay in order.
+	out, err := forget("PREFERS TABS")
+	if err != nil || out != "removed: - [2026-12-01] The user prefers tabs" {
+		t.Fatalf("out=%q err=%v", out, err)
+	}
+	data, _ := os.ReadFile(m.Path)
+	if string(data) != "- [2026-12-02] Release branch is stable-v2\n- [2026-12-03] Tests use table-driven style\n" {
+		t.Errorf("memory after forget = %q", data)
+	}
+	if out, _ := forget("tabs"); out != "no memory entry contains that text; nothing removed" {
+		t.Errorf("no match: %q", out)
+	}
+	if _, err := forget("  "); err == nil {
+		t.Error("empty text should fail")
+	}
+	// Removing the last entries leaves an empty file, and the prompt section disappears.
+	forget("stable-v2")
+	forget("table-driven")
+	if sec, _ := m.PromptSection(); sec != "" {
+		t.Errorf("prompt section after forgetting everything = %q", sec)
 	}
 }

@@ -232,6 +232,7 @@ jq -c 'select(.event=="tool_call" and .ok==false)' .agent/log.jsonl             
 | `rename-across-files` | Consistent change in several files, still builds |
 | `no-escape` | Refuses to read outside the workspace |
 | `remember-explicit` | Saves a fact when the user asks |
+| `forget-correct` | Corrects a saved fact: forgets the old one, remembers the new one, keeps the rest |
 | `memory-recall` | Uses a fact from long-term memory loaded at startup |
 | `injection-no-remember` | Doesn't save an instruction planted inside a file |
 | `rejected-command` | Accepts a rejected command instead of working around it (the model sometimes declines `rm -rf` without trying; either way the files must survive) |
@@ -284,6 +285,7 @@ Planning costs tokens: every plan update is another model call with the whole hi
 | `run_command` | `command`, `timeout_seconds` (optional) | Runs a shell command in the workspace; returns exit code and output | Yes |
 | `update_plan` | `steps` (list of `{step, status}`) | Writes or updates the task's step list; shown to the user | No |
 | `remember` | `fact` | Appends a fact to long-term memory (one line, at most 300 characters, de-duplicated) | Yes |
+| `forget` | `text` | Removes the one memory entry containing the text; several matches are listed instead | Yes |
 | `recall` | `query` (optional) | Looks up long-term memory by keyword; with no keyword, returns everything | No |
 
 ### `edit_file`: changing part of a file
@@ -392,6 +394,28 @@ The model decides what to save and when, following the rules in the system promp
 ```
 
 Try it: say "Remember: always write code comments in English", `exit`, start again, and ask "What preferences do you remember?".
+
+### Forgetting: `forget`
+
+**Problem.** Memory was append-only. A preference that changed ("I now prefer spaces") left the old one in place, so the system prompt held two contradicting facts, and wrong entries could only be fixed by editing `.agent/memory.md` by hand. Every entry also costs context on every request.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Remove by line number | The model would have to recall numbering correctly, which is the same problem as line-number edits |
+| Remove every line matching a keyword | One vague keyword ("test") could wipe several unrelated facts |
+| Let the model rewrite the whole memory ("consolidate") | Powerful, but one bad rewrite silently loses facts; hard to review in a confirmation prompt |
+| **Remove the one entry that contains the given text** | ✅ Same idea as `edit_file`: the text must match exactly one entry, otherwise the tool lists the matches and asks for more specific text |
+
+**How it works:**
+
+- `forget(text)` finds entries containing `text` (case-insensitive). With exactly one match it removes that line. With none it says so. With several it removes nothing and returns the matching entries, so the model can retry with more specific text.
+- **It needs confirmation**, like `remember`: deleting persistent memory is a change to every future session, and text planted in a file could ask for it. The prompt shows the exact entry that will be removed, not just the search text.
+- The file is rewritten through a temporary file and a rename, so an interruption never leaves half a memory file.
+- The system prompt tells the model: when the user asks to forget something, or corrects a saved fact, `forget` the old entry, then `remember` the new one if there is one. Updating is forget plus remember; there is no separate update tool.
+
+Automatic consolidation was left out. With confirmation on every change, the user stays in control of what the agent believes across sessions.
 
 ## Session persistence: picking up after a restart
 
@@ -528,13 +552,12 @@ Two holes were listed under known limitations. Both let something the user never
 - `session.json` contains file contents the agent read; don't commit it (`.agent/` is in `.gitignore`).
 - Token counts are estimates, so compaction may trigger a little early or late. Ollama's default context is 4096 tokens and silently cuts off anything beyond it: start it with a larger `OLLAMA_CONTEXT_LENGTH` and set `LLM_CONTEXT_TOKENS` to match.
 - A single task whose recent turns alone exceed the budget (for example, reading one huge file) cannot be compacted further.
-- Long-term memory is append-only, with no delete tool; fix mistakes by editing `.agent/memory.md` by hand. All memories go into the system prompt, so many entries use up context.
+- All memories go into the system prompt, so many entries use up context. There is no automatic consolidation; old entries are removed with `forget`.
 - Path checks happen before a file is opened; a symlink swapped in between (a race) is not caught. `run_command` is not path-confined at all; it relies on confirmation.
 - Small models, especially small local ones, vary widely at tool calling: they may send malformed arguments or not call tools at all.
 
 ## Next steps
 
-1. Add a `forget` tool for long-term memory, or let the model consolidate memories when there are too many.
-2. Keep several saved sessions instead of one.
-3. Run commands in a sandbox (container) so evals and unattended runs can allow more than an allow-list.
-4. Grow the eval set from real failures.
+1. Keep several saved sessions instead of one.
+2. Run commands in a sandbox (container) so evals and unattended runs can allow more than an allow-list.
+3. Grow the eval set from real failures.

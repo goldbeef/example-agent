@@ -119,7 +119,15 @@ func main() {
 		fmt.Printf("  🔧 %s %s\n", name, truncate(string(input), 120))
 	}
 	a.Confirm = func(name string, input json.RawMessage) bool {
-		if name == "remember" {
+		if name == "forget" {
+			var in struct{ Text string }
+			_ = json.Unmarshal(input, &in)
+			hits, _ := mem.Matches(in.Text)
+			if len(hits) != 1 {
+				return true // nothing would be removed; the tool explains why to the model
+			}
+			fmt.Printf("  ⚠️  the agent wants to remove this from long-term memory:\n    %s\n  Allow? [y/N] ", hits[0])
+		} else if name == "remember" {
 			var in struct{ Fact string }
 			_ = json.Unmarshal(input, &in)
 			fmt.Printf("  ⚠️  the agent wants to save this to long-term memory (used in every future session):\n    %s\n  Allow? [y/N] ",

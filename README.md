@@ -8,7 +8,7 @@ A command-line AI agent written in Go, built to learn agent development. Ask it 
 - **OpenAI-compatible API**: uses the Chat Completions format. Environment variables switch it to OpenAI, DeepSeek, Qwen, Kimi or a free local Ollama model.
 - **Memory**:
   - Short-term: the history of the current conversation, compacted automatically when it gets too long.
-  - Long-term: facts the model saves and looks up with `remember` / `recall`, kept across sessions.
+  - Long-term: facts the model saves, removes and looks up with `remember` / `forget` / `recall`, kept across sessions.
   - Session resume: `-c` continues the last conversation.
 - **Safety**: file tools only reach files inside the workspace (symlinks pointing outside are refused); every write, every command and every long-term memory needs your confirmation.
 
@@ -88,6 +88,7 @@ URLs and model names change; check each provider's docs. The model must support 
 | `run_command` | Runs a shell command in the workspace (e.g. `go test ./...`); 60s timeout, API keys removed from its environment | **Yes, every command** |
 | `update_plan` | Writes the task's step list, shown as a checklist that updates as the agent works | No |
 | `remember` | Saves a long-term memory | **Yes** |
+| `forget` | Removes one long-term memory entry (the confirmation shows exactly which) | **Yes** |
 | `recall` | Looks up long-term memory | No |
 
 ## Where data is stored
@@ -132,7 +133,7 @@ go test ./...
 
 ## Evals
 
-Run the agent on a fixed set of tasks against the real model and grade the results automatically (files on disk, `go test`, the answer, which tools were used). It costs real tokens: about 105k for one run of all 13 cases on gpt-5.1.
+Run the agent on a fixed set of tasks against the real model and grade the results automatically (files on disk, `go test`, the answer, which tools were used). It costs real tokens: about 110k for one run of all 14 cases on gpt-5.1.
 
 ```bash
 go run ./cmd/eval              # every case once
@@ -149,6 +150,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes).
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`.
 
-Ideas for later: a `forget` tool for long-term memory, multiple saved sessions, running commands in a sandbox, more eval cases.
+Ideas for later: multiple saved sessions, running commands in a sandbox, more eval cases.

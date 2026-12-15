@@ -84,6 +84,7 @@ URLs and model names change; check each provider's docs. The model must support 
 | `write_file` | Writes a file's full content (new files, full rewrites) | **Yes** |
 | `edit_file` | Replaces one exact, unique piece of text in a file; the confirmation shows only the change | **Yes** |
 | `run_command` | Runs a shell command in the workspace (e.g. `go test ./...`); 60s timeout, API keys removed from its environment | **Yes, every command** |
+| `update_plan` | Writes the task's step list, shown as a checklist that updates as the agent works | No |
 | `remember` | Saves a long-term memory | No |
 | `recall` | Looks up long-term memory | No |
 
@@ -107,6 +108,7 @@ The agent keeps its data in the workspace's `.agent/` directory:
 │   ├── tools.go        # File tools + workspace path restriction
 │   ├── command.go      # run_command: shell commands, confirmed, with timeout
 │   ├── memory.go       # Long-term memory
+│   ├── plan.go         # update_plan: the task checklist
 │   ├── session.go      # Session persistence
 │   ├── context.go      # Context management: elide old tool outputs, summarize old turns
 │   ├── prompt.go       # System prompt
@@ -129,11 +131,10 @@ go test ./...
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool.
 
 To do, by priority:
 
-1. A planning tool
-2. Observability: token usage, logs
-3. Evaluation (evals)
-4. Security fixes: symlink escape, confirmation for memory writes
+1. Observability: token usage, logs
+2. Evaluation (evals)
+3. Security fixes: symlink escape, confirmation for memory writes

@@ -64,7 +64,9 @@ func main() {
 		fmt.Fprintln(os.Stderr, "failed to read long-term memory:", err)
 		os.Exit(1)
 	}
+	planner := &agent.Planner{OnUpdate: printPlan}
 	tools := append(ws.Tools(), mem.Tools()...)
+	tools = append(tools, planner.Tool())
 	a := agent.New(openai.NewClient(opts...), model, agent.SystemPrompt+memSection, tools)
 	contextTokens, err := strconv.Atoi(getenv("LLM_CONTEXT_TOKENS", "32000"))
 	if err != nil {
@@ -201,6 +203,21 @@ func main() {
 		if err := a.SaveSession(sessionPath); err != nil {
 			fmt.Println("failed to save session:", err)
 		}
+	}
+}
+
+// printPlan shows the agent's plan as a checklist each time it changes.
+func printPlan(steps []agent.PlanStep) {
+	fmt.Println("  📋 Plan")
+	for _, s := range steps {
+		mark := "⬜"
+		switch s.Status {
+		case "done":
+			mark = "✅"
+		case "in_progress":
+			mark = "▶️ "
+		}
+		fmt.Printf("     %s %s\n", mark, s.Step)
 	}
 }
 

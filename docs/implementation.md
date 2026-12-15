@@ -16,6 +16,7 @@ example-agent/
 │   ├── tools.go        # File tools + workspace path restriction
 │   ├── command.go      # run_command + proc_*.go (process-group kill)
 │   ├── memory.go       # Long-term memory: remember / recall tools + loading at startup
+│   ├── plan.go         # update_plan: the task checklist
 │   ├── session.go      # Session persistence: save / restore the history
 │   ├── context.go      # Context management: keep the history within a token budget
 │   ├── prompt.go       # System prompt
@@ -152,6 +153,7 @@ Details:
 | `write_file` | `path`, `content` | Writes the full content, creating directories as needed | Yes |
 | `edit_file` | `path`, `old_text`, `new_text` | Replaces one exact, unique piece of text in a file | Yes |
 | `run_command` | `command`, `timeout_seconds` (optional) | Runs a shell command in the workspace; returns exit code and output | Yes |
+| `update_plan` | `steps` (list of `{step, status}`) | Writes or updates the task's step list; shown to the user | No |
 | `remember` | `fact` | Appends a fact to long-term memory (one line, at most 300 characters, de-duplicated) | No |
 | `recall` | `query` (optional) | Looks up long-term memory by keyword; with no keyword, returns everything | No |
 
@@ -203,6 +205,28 @@ The system prompt tells the model to prefer `edit_file` for changes to existing 
 - **No stdin**: interactive commands get end-of-input instead of waiting forever.
 - **Output**: stdout and stderr combined, as the user would see them in a terminal, prefixed with the exit code. Long output keeps the first 2,000 and last 8,000 characters, because errors and summaries are usually at the end.
 - **A failing command is not a tool error.** A non-zero exit code is a normal result ("exit code 1"), so the model can read the test failure and fix it. Only "could not start", a timeout or a cancellation are errors.
+
+### `update_plan`: a visible to-do list for longer tasks
+
+**Problem.** On a task with many steps ("rename this function everywhere, update the docs, run the tests"), the model can lose track: it stops halfway, repeats a step, or forgets one, especially after many tool results have filled the context. The user also cannot see what it intends to do until it has done it.
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Only a prompt rule ("plan before acting") | The plan lives in free text, scrolls away, and nothing keeps it up to date |
+| A separate planner model call before the loop (plan-then-execute) | Rigid: the plan cannot change when the agent learns something mid-task, and it costs an extra call every time |
+| Add/update/remove operations on stored steps | More tool parameters and more ways for the model to get it wrong (wrong step id, stale state) |
+| **One tool that takes the whole list every time** | ✅ The same idea as the to-do tool in Claude Code. Simple and stateless: each call replaces the plan, so it can never drift out of sync |
+
+**How it works:**
+
+- `update_plan` takes the complete list of steps, each `pending`, `in_progress` or `done`. At most one step may be `in_progress`: one thing at a time.
+- It needs no confirmation and changes nothing on disk. The agent keeps the latest plan, and the CLI prints it as a checklist every time it changes, so the user sees progress live.
+- The result tells the model how far along it is ("plan updated: 2/5 done"), and reminds it to keep going while steps remain.
+- The system prompt tells the model to make a plan only for tasks with 3 or more steps, mark a step `in_progress` before starting it and `done` right after, and keep the plan in step with reality (add or remove steps when it learns more).
+
+**Why rewriting the whole list helps.** Each update restates the plan at the end of the context, where models pay the most attention. A plan written once at the start ends up buried under file contents; this one is always recent. Compaction is also safe: the last plan is usually in the recent turns that are kept verbatim.
 
 ## How long-term memory works
 

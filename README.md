@@ -110,19 +110,83 @@ Session files contain the contents of files the agent read, and the log contains
 
 ## Skills
 
-A skill teaches the agent how to do one kind of task in your project. Create a folder with a `SKILL.md`:
+A skill teaches the agent how to do one kind of task in your project: a changelog format, release steps, a code convention. Only a one-line description of each skill is in the system prompt; the agent loads the full instructions when a task needs them. Design: [Skills](docs/implementation.md#skills-instructions-loaded-on-demand).
+
+### 1. Write a skill
+
+Skills live in the **workspace** (the directory you pass at startup, or the current directory), one folder per skill, each with a `SKILL.md`:
+
+```
+~/my-project/
+└── .agent/skills/
+    └── changelog/
+        ├── SKILL.md
+        └── template.md      # optional extra files
+```
+
+`.agent/skills/changelog/SKILL.md`:
 
 ```markdown
-<!-- .agent/skills/changelog/SKILL.md -->
 ---
 name: changelog
 description: How to add entries to CHANGELOG.md in this project. Use whenever adding or editing a changelog entry.
 ---
 
-Every entry goes under `## Unreleased`, formatted exactly as `* [Kind] Text — ticket: ID` …
+# Changelog entries
+
+Every entry goes directly under `## Unreleased` (create it at the top if missing), newest first.
+Format, exactly:
+
+    * [Kind] Text — ticket: ID
+
+- Kind is one of Added, Fixed, Changed.
+- ID is the ticket the user gives; if none, write NONE.
 ```
 
-At startup only the `description` goes into the system prompt (`Skills: 1 (changelog)` in the banner). When a task matches, the agent calls `load_skill` to read the full file, then follows it. Extra files in the folder (templates, references, scripts) are listed for it to read when needed. A skill is followed as instructions, so check `.agent/skills/` before using a repository from someone else.
+| Part | Rules |
+| --- | --- |
+| Front matter (`---` … `---`) | Must be the very first lines of the file. Only single-line `name:` and `description:` are read |
+| `name` | Lowercase letters, digits and `-`. Defaults to the folder name |
+| `description` | **Required, and the most important line**: it is all the model sees until it loads the skill. Say what the skill is and when to use it ("How to … Use whenever …"). Clipped to 300 characters |
+| Body | The steps and rules the model cannot guess. Clipped to 20,000 characters |
+| Extra files (optional) | Templates, references or scripts in the same folder; mention them in the body. `load_skill` lists them; the agent reads them with `read_file` and runs scripts with `run_command` (confirmed as usual) |
+
+### 2. Start the agent
+
+```bash
+source ./llm_env.sh
+./bin/example-agent ~/my-project
+```
+
+The banner lists the skills it found:
+
+```
+  Skills:    1 (changelog)
+```
+
+A skill with a problem is skipped with a warning that says why, for example `⚠️  skill .agent/skills/notes: skipped, SKILL.md has no description in its front matter`.
+
+### 3. Just ask
+
+You don't name the skill; the agent matches the task against the descriptions:
+
+```
+> Add a changelog entry: fixed the crash on an empty config file
+  🔧 load_skill {"name":"changelog"}        ← matched the description, loads the full SKILL.md
+  🔧 read_file {"path":"CHANGELOG.md"}
+  🔧 edit_file …                            ← writes are confirmed as usual
+```
+
+Unrelated tasks don't load it. If the agent misses a skill it should have used, say so ("use the changelog skill").
+
+### FAQ
+
+- **Do I need to restart after editing a skill?** Not for the body: `load_skill` reads the file every time. A new or removed skill, or a changed `name` / `description`, needs a restart, because the list goes into the system prompt at startup.
+- **The agent doesn't use my skill.** Check the description first. A vague one ("changelog stuff") gives the model nothing to match; "How to … Use whenever …" works best.
+- **How do I see that a skill was used?** `🔧 load_skill` in the terminal, or a `tool_call` event for `load_skill` in `.agent/log.jsonl`.
+- **How many can I have?** Up to 30 are listed. Each costs one line of the system prompt.
+- **What if there are no skills?** Then there is no skills section in the prompt and no `load_skill` tool.
+- **Is it safe?** A skill is followed as **instructions**, not treated as data, so whoever can write `.agent/skills/` can steer the agent. Check that folder before working in someone else's repository. Writes, commands and memory changes still need your confirmation, and a skill folder that is a symlink leading outside the workspace is refused.
 
 ## Project layout
 

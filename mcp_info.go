@@ -44,7 +44,15 @@ func printMCPServer(w io.Writer, srv mcpServer, taken map[string]bool) {
 		return
 	}
 	c := srv.client
+	status := ""
+	if srv.server != nil {
+		c = srv.server.Client() // the latest process, if it was restarted
+		status = srv.server.Status()
+	}
 	fmt.Fprintf(w, "%s: %s %s · protocol %s\n", srv.name, c.ServerName, c.ServerVersion, c.Protocol)
+	if status != "" {
+		fmt.Fprintf(w, "  status:        %s\n", status)
+	}
 	fmt.Fprintf(w, "  command:       %s\n", commandLine(srv.config))
 	caps := strings.Join(c.Capabilities, ", ")
 	if len(c.Capabilities) > 1 {
@@ -60,7 +68,7 @@ func printMCPServer(w io.Writer, srv mcpServer, taken map[string]bool) {
 	for k := range taken {
 		names[k] = true
 	}
-	tools, info, warnings := agent.MCPTools(c, srv.config, srv.tools, names)
+	tools, info, warnings := agent.MCPTools(srv.name, c, srv.config, srv.tools, names)
 	offered := map[string]agent.Tool{} // server tool name → agent tool
 	for _, t := range tools {
 		offered[info[t.Def.Name].Tool] = t

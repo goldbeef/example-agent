@@ -630,6 +630,29 @@ The client asks for `2025-11-25` and accepts `2025-06-18`, `2025-03-26` and `202
 
 `.agent/mcp.json` starts programs. If the agent started them silently, opening someone else's repository would run whatever its `mcp.json` says, before you type anything. So the agent always asks before starting servers from the workspace config, showing the exact command lines. A per-user config (outside the workspace, trusted without asking) and remembering approvals are possible later additions.
 
+### Restarting a server that exited
+
+**Problem.** If a server process exits during the run (it crashed, ran out of memory, its container was stopped, a database connection error killed it), every later call to its tools failed with "MCP server … exited" until the agent was restarted, losing the flow of the conversation.
+
+**Design.** Each started server is wrapped in an `MCPServer`, which holds the current client and the way to start it again. The agent's `mcp__*` tools call the wrapper, not a fixed client.
+
+| Decision | Why |
+| --- | --- |
+| Restart **on the next call** to one of its tools, not as soon as it exits | No restart loop for a server nobody is using; the call that needs it waits for the start (npx and docker take a few seconds), and Ctrl+C stops that wait like any task |
+| The call during which the server died is **not retried** | It may have done part of its work (a SQL `INSERT`, a deployment). The error tells the model that the server will be restarted for the next call, so the model decides whether to call again, and a write is confirmed by the user again |
+| Same command, arguments, environment and directory as at startup; no new question | The user approved exactly that command line. `mcp.json` is not read again, so a file changed in the meantime cannot start a different program without asking |
+| At most **3 restarts per server within 10 minutes**; a failed restart counts | A server that crashes on every call would otherwise be restarted forever. After that, its tools answer "gave up restarting … see .agent/mcp-<name>.log" until the agent is restarted |
+| The tool definitions sent to the model stay as they were | They are fixed for the run (changing them mid-run would also break the prompt cache). If a restarted server no longer has a tool, the call gets the server's own error |
+| A server that does not answer is **not** restarted | A slow query is not a crash; the call times out after 60 s and the server keeps running |
+| Visible to the user | A line `🔄 MCP server mysql exited; restarting it…` and the outcome; a marker line in the server's log file; `/mcp` shows how often a server was restarted or that the agent gave up |
+| No restarts during shutdown | Closing marks the wrapper closed first |
+
+The first start is unchanged: a server that fails at startup is reported and its tools are not offered (its tool list is unknown), so there is nothing to restart.
+
+**Code.** `agent/mcp_server.go`: `MCPServer` with `CallTool` (restart if needed, then call), `Client`, `Restarts`, `Close`. `MCPTools` takes anything with a `CallTool` method, so `-mcp` can still list tools from a plain client. `mcp_cli.go` builds the start function from the configuration read at startup and prints the restart lines.
+
+**Testing.** Unit tests with the fake server: a crash during a call gives an error that says it was not retried, the next call starts a new process and succeeds; the restart limit; a failed restart; no restart after `Close`; cancelling during a restart. Real run: start the agent with the MySQL server, kill that server process, ask for a query, and check that the agent restarts the server and answers.
+
 ### Inspecting servers: `-mcp`
 
 **Problem.** The banner only says `prometheus (6 tools)`. To see what a server is (name, version, protocol), what it supports, and what each tool takes, one had to speak the protocol by hand. The client already has all of it after the handshake and `tools/list`; it just was not shown.
@@ -930,7 +953,7 @@ Two holes were listed under known limitations. Both let something the user never
 
 ## Known limitations
 
-- MCP: only local servers over stdio, only tools, and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup, and a crashed server is not restarted.
+- MCP: only local servers over stdio, only tools, and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup. A server that exits is restarted on the next call, at most 3 times in 10 minutes; the call during which it exited is not retried.
 - Only the 50 most recently used sessions are kept.
 - Session files contain file contents the agent read; don't commit them (`.agent/` is in `.gitignore`).
 - Token counts are estimates, so compaction may trigger a little early or late. Ollama's default context is 4096 tokens and silently cuts off anything beyond it: start it with a larger `OLLAMA_CONTEXT_LENGTH` and set `LLM_CONTEXT_TOKENS` to match.

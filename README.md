@@ -260,6 +260,8 @@ File assistant started
 
 A server that fails to start is reported with the reason, and the agent starts without it. Each server's own log output goes to `.agent/mcp-<name>.log`.
 
+If a server exits later (it crashed, its container stopped), the agent starts it again, with the same command, the next time one of its tools is called, and tells you (`🔄 MCP server mysql had exited; starting it again…`). The call during which it exited is not repeated, since it may have partly run; the model can call again. After 3 restarts within 10 minutes the agent gives up on that server for the rest of the run. `/mcp` shows how often a server was restarted.
+
 To see what the servers offer before using them, run `./bin/example-agent -mcp ~/my-project`. It starts them the same way (asking first), prints each server's name, version, protocol and capabilities, and every tool as the model will get it, then stops them. No model call:
 
 ```

@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"example-agent/agent"
 )
@@ -26,7 +27,8 @@ type mcpSetup struct {
 type mcpServer struct {
 	name   string
 	config agent.MCPServerConfig
-	client *agent.MCPClient // nil if it did not start
+	client *agent.MCPClient // as first started; nil if it did not start
+	server *agent.MCPServer // wraps client and restarts the server if it exits; nil if it did not start
 	tools  []agent.MCPTool
 	err    error
 }
@@ -75,10 +77,19 @@ func launchMCP(root string, readLine func(prompt string) (string, error)) (serve
 				srv.err = err
 				return
 			}
-			srv.client, srv.err = agent.StartMCP(context.Background(), srv.name, root, srv.config.Command, srv.config.Args, env, logs[i])
-			if srv.err == nil {
-				srv.tools, srv.err = srv.client.ListTools(context.Background())
+			logFile := logs[i]
+			start := func(ctx context.Context) (*agent.MCPClient, error) {
+				return agent.StartMCP(ctx, srv.name, root, srv.config.Command, srv.config.Args, env, logFile)
 			}
+			if srv.client, srv.err = start(context.Background()); srv.err != nil {
+				return
+			}
+			// Restarts use the same command line and environment the user approved above.
+			srv.server = agent.NewMCPServer(srv.client, func(ctx context.Context) (*agent.MCPClient, error) {
+				fmt.Fprintf(logFile, "\n--- %s example-agent: the server had exited; starting it again ---\n", time.Now().Format(time.RFC3339))
+				return start(ctx)
+			})
+			srv.tools, srv.err = srv.client.ListTools(context.Background())
 		}(i)
 	}
 	wg.Wait()
@@ -86,9 +97,9 @@ func launchMCP(root string, readLine func(prompt string) (string, error)) (serve
 	close = func() {
 		var wg sync.WaitGroup
 		for _, srv := range servers {
-			if srv.client != nil {
+			if srv.server != nil {
 				wg.Add(1)
-				go func(c *agent.MCPClient) { defer wg.Done(); c.Close() }(srv.client)
+				go func(s *agent.MCPServer) { defer wg.Done(); s.Close() }(srv.server)
 			}
 		}
 		wg.Wait()
@@ -119,7 +130,8 @@ func startMCP(root string, taken map[string]bool, readLine func(prompt string) (
 			setup.warnings = append(setup.warnings, fmt.Sprintf("MCP server %s: %v", srv.name, srv.err))
 			continue
 		}
-		tools, info, warnings := agent.MCPTools(srv.client, srv.config, srv.tools, taken)
+		srv.server.OnRestart = printRestart
+		tools, info, warnings := agent.MCPTools(srv.name, srv.server, srv.config, srv.tools, taken)
 		setup.tools = append(setup.tools, tools...)
 		for k, v := range info {
 			setup.info[k] = v
@@ -131,6 +143,18 @@ func startMCP(root string, taken map[string]bool, readLine func(prompt string) (
 	}
 	setup.banner = strings.Join(parts, ", ")
 	return setup
+}
+
+// printRestart tells the user that a server is being started again (it runs during a task).
+func printRestart(server string, done bool, err error) {
+	switch {
+	case !done:
+		fmt.Printf("\n  🔄 MCP server %s had exited; starting it again…\n", server)
+	case err != nil:
+		fmt.Printf("  ⚠️  MCP server %s could not be restarted: %v\n", server, err)
+	default:
+		fmt.Printf("  🔄 MCP server %s is running again\n", server)
+	}
 }
 
 func commandLine(s agent.MCPServerConfig) string {

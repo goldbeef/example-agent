@@ -351,7 +351,7 @@ func TestMCPTools(t *testing.T) {
 
 	// All tools: prefixed names, dots cleaned, everything confirmed by default.
 	taken := map[string]bool{"read_file": true}
-	tools, info, warnings := MCPTools(c, MCPServerConfig{}, list, taken)
+	tools, info, warnings := MCPTools(c.Name, c, MCPServerConfig{}, list, taken)
 	if len(tools) != 8 || len(warnings) != 0 {
 		t.Fatalf("%d tools, warnings %v", len(tools), warnings)
 	}
@@ -378,7 +378,7 @@ func TestMCPTools(t *testing.T) {
 
 	// Allow-list, auto-approve, a missing allow-listed tool, and a name collision.
 	taken = map[string]bool{"mcp__fake__fail": true}
-	tools, _, warnings = MCPTools(c, MCPServerConfig{Tools: []string{"echo", "fail", "nope"}, AutoApprove: []string{"echo"}}, list, taken)
+	tools, _, warnings = MCPTools(c.Name, c, MCPServerConfig{Tools: []string{"echo", "fail", "nope"}, AutoApprove: []string{"echo"}}, list, taken)
 	if len(tools) != 1 || tools[0].Def.Name != "mcp__fake__echo" || tools[0].NeedsConfirm {
 		t.Errorf("tools = %+v", tools)
 	}

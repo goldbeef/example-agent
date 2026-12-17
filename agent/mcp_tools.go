@@ -109,10 +109,11 @@ func mcpToolName(server, tool string) string {
 	return name
 }
 
-// MCPTools turns a server's tools into agent Tools, applying the config's tools allow-list and
-// auto_approve. taken holds names already in use (built-in tools and other servers); new names are added.
+// MCPTools turns the tools of the server named server into agent Tools, applying the config's tools
+// allow-list and auto_approve; calls go to c (an *MCPServer, which restarts the server if it exited).
+// taken holds names already in use (built-in tools and other servers); new names are added.
 // It returns the tools, where each came from, and warnings.
-func MCPTools(c *MCPClient, s MCPServerConfig, list []MCPTool, taken map[string]bool) ([]Tool, map[string]MCPToolInfo, []string) {
+func MCPTools(server string, c MCPCaller, s MCPServerConfig, list []MCPTool, taken map[string]bool) ([]Tool, map[string]MCPToolInfo, []string) {
 	only := map[string]bool{}
 	for _, t := range s.Tools {
 		only[t] = true
@@ -130,16 +131,16 @@ func MCPTools(c *MCPClient, s MCPServerConfig, list []MCPTool, taken map[string]
 		if len(only) > 0 && !only[t.Name] {
 			continue
 		}
-		name := mcpToolName(c.Name, t.Name)
+		name := mcpToolName(server, t.Name)
 		if taken[name] {
 			warnings = append(warnings, fmt.Sprintf("tool %q skipped: its name %s is already taken", t.Name, name))
 			continue
 		}
 		taken[name] = true
-		info[name] = MCPToolInfo{Server: c.Name, Tool: t.Name}
+		info[name] = MCPToolInfo{Server: server, Tool: t.Name}
 		remote := t.Name
 		tools = append(tools, Tool{
-			Def: tool(name, truncate("[MCP server "+c.Name+"] "+t.Description, 1024), mcpSchema(t.InputSchema)),
+			Def: tool(name, truncate("[MCP server "+server+"] "+t.Description, 1024), mcpSchema(t.InputSchema)),
 			Run: func(ctx context.Context, input json.RawMessage) (string, error) {
 				return c.CallTool(ctx, remote, input)
 			},

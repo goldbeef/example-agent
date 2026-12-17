@@ -142,7 +142,42 @@ Details:
   2. It appends an assistant message "[Interrupted by the user before the task was finished.]". The history then ends cleanly, and next turn the model knows what happened.
 - `Run` returns `context.Canceled`. The CLI prints "interrupted" and saves the session as usual.
 
-**Limits.** A write confirmation is a blocking read from the terminal: Ctrl+C during it marks the task cancelled, but the prompt waits for Enter (the answer is ignored and the task stops). File tools are not cancelled mid-way; they finish in milliseconds. `run_command` is: Ctrl+C kills the running command.
+**Limits.** File tools are not cancelled mid-way; they finish in milliseconds. `run_command` is: Ctrl+C kills the running command.
+
+## Line editing at the prompt
+
+**Problem.** Input was read with `bufio.Reader.ReadString('\n')`, so the terminal itself did the editing in "cooked" mode. That editing works on **bytes**: Backspace after a Chinese character (3 bytes in UTF-8) removes only its last byte, and the model receives broken text such as `都有哪��表格`. Arrow keys insert escape codes (`^[[D`) instead of moving the cursor, and there is no history.
+
+**Goals:** editing by character, with CJK characters 2 columns wide; ←/→, Home/End, Ctrl+A/E/U/W; ↑/↓ history of tasks; Ctrl+C keeps its meaning; nothing changes when input is not a terminal (pipes, scripts, the eval runner).
+
+**Options considered:**
+
+| Option | Why (not) |
+| --- | --- |
+| Set `IUTF8` on the terminal (Linux) | Fixes Backspace only, and macOS ignores it |
+| `golang.org/x/term` `Terminal` | Official and small, but counts every rune as 1 column, so the cursor drifts on Chinese text |
+| `chzyer/readline` | Popular, but unmaintained since 2022, and it reads stdin in a background goroutine even between prompts |
+| `ergochat/readline` | Maintained fork of the above; larger API than needed |
+| **`peterh/liner`** | ✅ Maintained (2026), small API (`Prompt`, `AppendHistory`), CJK widths via go-runewidth, reads stdin only during a prompt |
+
+**How it works.** All input already goes through one function, `readLine`; it becomes `readLine(prompt)`, backed by an `input` with two implementations:
+
+| When | Implementation |
+| --- | --- |
+| stdin **and** stdout are terminals | `linerInput`: `liner.Prompt(prompt)` with editing and history |
+| otherwise | `plainInput`: prints the prompt, reads a line with `bufio` (the old behaviour) |
+
+Details:
+
+- **The prompt goes to the editor.** liner redraws the whole line on every key, so the prompt text (`> `, `  Allow? [y/N] `, `  Start them? [y/N] `) must be passed to it rather than printed before. Confirmations print their details first, then ask with the last line as the prompt.
+- **Terminal modes.** liner switches the terminal to its own mode in `NewLiner` and leaves it there between prompts (no echo, no line buffering). The agent switches back to the original mode right after each prompt and to liner's mode right before the next one. So while a task runs the terminal is normal: Ctrl+C sends SIGINT as before, and anything typed is echoed. `Close` restores the original mode on every exit path.
+- **Ctrl+C at a prompt** (`SetCtrlCAborts(true)`, liner returns `ErrPromptAborted`):
+  - at the task prompt: quit, as before;
+  - at a confirmation during a task: answer "no" **and cancel the task**. This removes the old limit "press Enter if a confirmation prompt is open".
+- **Ctrl+D** on an empty line: quit, like `exit`.
+- **History** holds the tasks typed at `> ` (not the `y`/`n` answers), in memory for the current run only. Tasks already end up in the session file, but a separate history file would keep them even after sessions are pruned; it can be added later.
+
+**Testing.** Unit tests cover the plain implementation and the mapping of Ctrl+C/Ctrl+D. The terminal behaviour is tested end to end in a pseudo-terminal (Python `pty`): type Chinese text, Backspace and arrow keys, then check the exact text the model received in the session file; ↑ recalls the last task; Ctrl+C at a confirmation cancels the task without writing the file; Ctrl+C at the prompt quits.
 
 ## Observability: token usage and logs
 

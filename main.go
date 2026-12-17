@@ -16,7 +16,6 @@
 package main
 
 import (
-	"bufio"
 	"context"
 	"encoding/json"
 	"errors"
@@ -78,13 +77,21 @@ func main() {
 		fmt.Fprintln(os.Stderr, "failed to read long-term memory:", err)
 		os.Exit(1)
 	}
-	stdin := bufio.NewReader(os.Stdin)
-	readLine := func() (string, bool) {
-		line, err := stdin.ReadString('\n')
-		if err != nil && line == "" {
-			return "", false
+	// Input: line editing on a terminal (see input.go). Close restores the terminal on the way out.
+	con := newConsole()
+	defer con.Close()
+	readLine := func(prompt string) (string, error) { return con.ReadLine(prompt, false) }
+	// The running task's cancel function: Ctrl+C (a signal, or at a confirmation prompt) calls it.
+	var mu sync.Mutex
+	var cancelTask context.CancelFunc
+	cancelRunningTask := func() bool {
+		mu.Lock()
+		cancel := cancelTask
+		mu.Unlock()
+		if cancel != nil {
+			cancel()
 		}
-		return strings.TrimSpace(line), true
+		return cancel != nil
 	}
 
 	// Skills: only their descriptions go into the system prompt; load_skill fetches one when a task needs it.
@@ -156,31 +163,36 @@ func main() {
 			if len(hits) != 1 {
 				return true // nothing would be removed; the tool explains why to the model
 			}
-			fmt.Printf("  ⚠️  the agent wants to remove this from long-term memory:\n    %s\n  Allow? [y/N] ", hits[0])
+			fmt.Printf("  ⚠️  the agent wants to remove this from long-term memory:\n    %s\n", hits[0])
 		} else if name == "remember" {
 			var in struct{ Fact string }
 			_ = json.Unmarshal(input, &in)
-			fmt.Printf("  ⚠️  the agent wants to save this to long-term memory (used in every future session):\n    %s\n  Allow? [y/N] ",
+			fmt.Printf("  ⚠️  the agent wants to save this to long-term memory (used in every future session):\n    %s\n",
 				truncate(in.Fact, 400))
 		} else if name == "run_command" {
 			var in agent.CommandInput
 			_ = json.Unmarshal(input, &in)
-			fmt.Printf("  ⚠️  the agent wants to run a command in the workspace:\n    $ %s\n  Allow? [y/N] ",
+			fmt.Printf("  ⚠️  the agent wants to run a command in the workspace:\n    $ %s\n",
 				strings.ReplaceAll(in.Command, "\n", "\n      "))
 		} else if name == "edit_file" {
 			var in agent.EditInput
 			_ = json.Unmarshal(input, &in)
-			fmt.Printf("  ⚠️  the agent wants to edit %s:\n%s\n%s\n  Allow? [y/N] ", in.Path,
+			fmt.Printf("  ⚠️  the agent wants to edit %s:\n%s\n%s\n", in.Path,
 				prefixLines(truncate(in.OldText, 800), "    - "), prefixLines(truncate(in.NewText, 800), "    + "))
 		} else if info, ok := mcpSet.info[name]; ok {
 			confirmMCP(info, input)
 		} else {
 			var in struct{ Path, Content string }
 			_ = json.Unmarshal(input, &in)
-			fmt.Printf("  ⚠️  the agent wants to write %s (%d bytes):\n%s\n  Allow? [y/N] ",
+			fmt.Printf("  ⚠️  the agent wants to write %s (%d bytes):\n%s\n",
 				in.Path, len(in.Content), indent(truncate(in.Content, 800)))
 		}
-		ans, _ := readLine()
+		ans, err := readLine("  Allow? [y/N] ")
+		if errors.Is(err, errAborted) { // Ctrl+C at the confirmation: refuse and stop the task
+			fmt.Println("  ⏹️  cancelling…")
+			cancelRunningTask()
+			return false
+		}
 		return strings.EqualFold(ans, "y")
 	}
 
@@ -248,29 +260,24 @@ func main() {
 	}
 	// Ctrl+C: while a task runs, cancel just that task; at the prompt, quit as before.
 	// (The session is saved after every turn, so quitting at the prompt loses nothing.)
-	var mu sync.Mutex
-	var cancelTask context.CancelFunc
 	sigs := make(chan os.Signal, 1)
 	signal.Notify(sigs, os.Interrupt)
 	go func() {
 		for range sigs {
-			mu.Lock()
-			cancel := cancelTask
-			mu.Unlock()
-			if cancel == nil {
+			if !cancelRunningTask() {
 				fmt.Println()
 				mcpSet.close() // os.Exit skips deferred calls
+				con.Close()
 				os.Exit(0)
 			}
 			fmt.Print("\n  ⏹️  cancelling… (press Enter if a confirmation prompt is open)\n")
-			cancel()
 		}
 	}()
 
 	for {
-		fmt.Print("\n> ")
-		input, ok := readLine()
-		if !ok || input == "exit" {
+		fmt.Println()
+		input, err := con.ReadLine("> ", true)
+		if err != nil || input == "exit" { // Ctrl+D, Ctrl+C or end of input
 			return
 		}
 		if input == "" {

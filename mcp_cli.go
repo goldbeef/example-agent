@@ -24,7 +24,7 @@ type mcpSetup struct {
 // startMCP reads .agent/mcp.json, asks the user before starting anything (the file is part of the
 // workspace, so it may come from someone else's repository), starts the servers in parallel and turns
 // their tools into agent tools. taken holds the names of the tools the agent already has.
-func startMCP(root string, taken map[string]bool, readLine func() (string, bool)) mcpSetup {
+func startMCP(root string, taken map[string]bool, readLine func(prompt string) (string, error)) mcpSetup {
 	setup := mcpSetup{banner: "none (configure servers in " + agent.MCPConfigFile + ")", close: func() {}}
 	cfg, err := agent.LoadMCPConfig(filepath.Join(root, agent.MCPConfigFile))
 	if err != nil {
@@ -42,8 +42,7 @@ func startMCP(root string, taken map[string]bool, readLine func() (string, bool)
 		s := cfg.Servers[n]
 		fmt.Printf("    %s: %s\n", n, strings.Join(append([]string{s.Command}, s.Args...), " "))
 	}
-	fmt.Print("  Start them? [y/N] ")
-	if ans, _ := readLine(); !strings.EqualFold(ans, "y") {
+	if ans, _ := readLine("  Start them? [y/N] "); !strings.EqualFold(ans, "y") {
 		setup.banner = "not started (declined)"
 		return setup
 	}
@@ -136,7 +135,7 @@ func confirmMCP(info agent.MCPToolInfo, input json.RawMessage) {
 			args = string(b)
 		}
 	}
-	fmt.Printf("  ⚠️  the agent wants to call MCP tool %s on server %s with:\n%s\n  Allow? [y/N] ",
+	fmt.Printf("  ⚠️  the agent wants to call MCP tool %s on server %s with:\n%s\n",
 		info.Tool, info.Server, prefixLines(truncate(args, 800), "    "))
 }
 

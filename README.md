@@ -56,7 +56,9 @@ Things to try:
 - "Add comments to main.go"
 - "Remember: always write code comments in English"
 
-Press Ctrl+C to stop the current task (the session carries on). Type `exit`, or press Ctrl+C at the prompt, to quit.
+Press Ctrl+C to stop the current task (the session carries on); at a confirmation it answers no and stops the task. Type `exit`, or press Ctrl+C or Ctrl+D at the prompt, to quit.
+
+The prompt has line editing (by character, so Chinese text edits correctly): ←/→, Home/End, Ctrl+A/E/U/W, and ↑/↓ for earlier tasks in this run.
 
 ## Configuration
 
@@ -313,6 +315,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio, tools).
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio, tools), line editing at the prompt.
 
 Ideas for later: running commands in a sandbox, more eval cases, MCP over HTTP, MCP resources and prompts.

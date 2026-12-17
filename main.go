@@ -78,10 +78,19 @@ func main() {
 		fmt.Fprintln(os.Stderr, "failed to read long-term memory:", err)
 		os.Exit(1)
 	}
+	// Skills: only their descriptions go into the system prompt; load_skill fetches one when a task needs it.
+	skillSet := agent.Skills{WS: ws}
+	skills, skillWarnings, err := skillSet.Load()
+	if err != nil {
+		skillWarnings = append(skillWarnings, "failed to read "+agent.SkillsDir+": "+err.Error())
+	}
 	planner := &agent.Planner{OnUpdate: printPlan}
 	tools := append(ws.Tools(), mem.Tools()...)
 	tools = append(tools, planner.Tool())
-	a := agent.New(openai.NewClient(opts...), model, agent.SystemPrompt+memSection, tools)
+	if len(skills) > 0 {
+		tools = append(tools, skillSet.Tool(skills))
+	}
+	a := agent.New(openai.NewClient(opts...), model, agent.SystemPrompt+agent.SkillsPromptSection(skills)+memSection, tools)
 	contextTokens, err := strconv.Atoi(getenv("LLM_CONTEXT_TOKENS", "32000"))
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "LLM_CONTEXT_TOKENS must be a number:", err)
@@ -204,8 +213,19 @@ func main() {
 	archivePath := sessions.ArchivePath(sessionID)
 	a.Archive = func(e agent.ArchiveEntry) error { return agent.AppendArchive(archivePath, e) }
 
-	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Session:   %s\n  Context:   %d-token budget\n  Log:       %s\n",
-		root, model, baseURL, memInfo, sessionInfo, contextTokens, logPath)
+	skillInfo := "none (add folders with a SKILL.md to " + agent.SkillsDir + ")"
+	if len(skills) > 0 {
+		var names []string
+		for _, sk := range skills {
+			names = append(names, sk.Name)
+		}
+		skillInfo = fmt.Sprintf("%d (%s)", len(skills), strings.Join(names, ", "))
+	}
+	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Skills:    %s\n  Session:   %s\n  Context:   %d-token budget\n  Log:       %s\n",
+		root, model, baseURL, memInfo, skillInfo, sessionInfo, contextTokens, logPath)
+	for _, w := range skillWarnings {
+		fmt.Println("  ⚠️  skill " + w)
+	}
 	if memWarning != "" {
 		fmt.Println(memWarning)
 	}

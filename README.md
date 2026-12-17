@@ -92,6 +92,7 @@ URLs and model names change; check each provider's docs. The model must support 
 | `remember` | Saves a long-term memory | **Yes** |
 | `forget` | Removes one long-term memory entry (the confirmation shows exactly which) | **Yes** |
 | `recall` | Looks up long-term memory | No |
+| `load_skill` | Loads the full instructions of a skill from `.agent/skills/` (only offered when there are skills) | No |
 
 ## Where data is stored
 
@@ -99,12 +100,29 @@ The agent keeps its data in the workspace's `.agent/` directory:
 
 | File | Contents |
 | --- | --- |
+| `.agent/skills/<name>/SKILL.md` | Skills: instructions for specific kinds of tasks. Only the `description` from the front matter is in the system prompt; the agent loads the rest with `load_skill` when a task matches. See [Skills](#skills) |
 | `.agent/memory.md` | Long-term memory, one entry per line. Safe to edit by hand. Sent with every request, so keep it short: startup warns when it passes 10% of the context budget |
 | `.agent/sessions/<id>.json` | One file per session (full history), used by `-c` / `-r`; the 50 most recently used are kept |
 | `.agent/sessions/<id>.archive.jsonl` | What context compaction removed from that session, in full (one JSON line per step); for people, never read by the agent |
 | `.agent/log.jsonl` | Event log: every model call (tokens, duration) and tool call, one JSON object per line |
 
 Session files contain the contents of files the agent read, and the log contains parts of them. `.agent/` is in `.gitignore`; keep it that way.
+
+## Skills
+
+A skill teaches the agent how to do one kind of task in your project. Create a folder with a `SKILL.md`:
+
+```markdown
+<!-- .agent/skills/changelog/SKILL.md -->
+---
+name: changelog
+description: How to add entries to CHANGELOG.md in this project. Use whenever adding or editing a changelog entry.
+---
+
+Every entry goes under `## Unreleased`, formatted exactly as `* [Kind] Text — ticket: ID` …
+```
+
+At startup only the `description` goes into the system prompt (`Skills: 1 (changelog)` in the banner). When a task matches, the agent calls `load_skill` to read the full file, then follows it. Extra files in the folder (templates, references, scripts) are listed for it to read when needed. A skill is followed as instructions, so check `.agent/skills/` before using a repository from someone else.
 
 ## Project layout
 
@@ -116,6 +134,7 @@ Session files contain the contents of files the agent read, and the log contains
 │   ├── command.go      # run_command: shell commands, confirmed, with timeout
 │   ├── memory.go       # Long-term memory
 │   ├── plan.go         # update_plan: the task checklist
+│   ├── skills.go       # Skills: list descriptions, load_skill on demand
 │   ├── session.go      # Session persistence
 │   ├── context.go      # Context management: elide old tool outputs, summarize old turns
 │   ├── observe.go      # Token usage and the JSON Lines event log

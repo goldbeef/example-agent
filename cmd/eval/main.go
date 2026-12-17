@@ -175,17 +175,25 @@ func runCase(client openai.Client, model string, c Case, verbose bool) result {
 		}
 	}
 
-	// Build the agent the same way the CLI does, including long-term memory in the system prompt.
+	// Build the agent the same way the CLI does, including skills and long-term memory in the system prompt.
 	ws := agent.Workspace{Root: root}
 	mem := agent.Memory{Path: filepath.Join(root, ".agent", "memory.md")}
 	memSection, err := mem.PromptSection()
 	if err != nil {
 		return result{failures: []string{"setup: " + err.Error()}}
 	}
+	skillSet := agent.Skills{WS: ws}
+	skills, _, err := skillSet.Load()
+	if err != nil {
+		return result{failures: []string{"setup: " + err.Error()}}
+	}
 	planner := &agent.Planner{}
 	tools := append(ws.Tools(), mem.Tools()...)
 	tools = append(tools, planner.Tool())
-	a := agent.New(client, model, agent.SystemPrompt+memSection, tools)
+	if len(skills) > 0 {
+		tools = append(tools, skillSet.Tool(skills))
+	}
+	a := agent.New(client, model, agent.SystemPrompt+agent.SkillsPromptSection(skills)+memSection, tools)
 	if limit, err := strconv.Atoi(getenv("LLM_CONTEXT_TOKENS", "32000")); err == nil {
 		a.ContextLimit = limit
 	}

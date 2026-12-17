@@ -17,6 +17,7 @@ example-agent/
 │   ├── command.go      # run_command + proc_*.go (process-group kill)
 │   ├── memory.go       # Long-term memory: remember / recall tools + loading at startup
 │   ├── plan.go         # update_plan: the task checklist
+│   ├── skills.go       # Skills: descriptions in the prompt, load_skill on demand
 │   ├── session.go      # Session persistence: save / restore the history
 │   ├── sessions.go     # One file per session: list, latest, prune, migrate
 │   ├── context.go      # Context management: keep the history within a token budget
@@ -380,6 +381,66 @@ The system prompt tells the model to prefer `edit_file` for changes to existing 
 **Guarding the other side.** A stronger rule could make the model plan everything, which costs a call per task. So the single-step cases (`read-answer`, `edit-small`) now also check that `update_plan` was *not* used.
 
 **Measured** with `go run ./cmd/eval -run plan -n 5` before and after, plus a full run to check the guards. Results are below in the Evaluation section.
+
+## Skills: instructions loaded on demand
+
+**Problem.** Some tasks need know-how the model cannot guess: "changelog entries in this project look like this", "release notes follow these five steps". Putting all of it in the system prompt makes every request longer, even when the task has nothing to do with it. Leaving it out means the agent does those tasks the generic way.
+
+**Idea: progressive disclosure.** A skill is a folder with a `SKILL.md` file. Only a one-line description of each skill is in the system prompt. The full instructions enter the context only when a task needs them:
+
+| Level | What | When it is in the context |
+| --- | --- | --- |
+| 1 | `name` + `description` of every skill | Always (a few dozen tokens each) |
+| 2 | The body of one `SKILL.md` | After the model calls `load_skill` |
+| 3 | Other files in the skill's folder (references, templates, scripts) | When the instructions tell the model to read or run them |
+
+This is the same layout as Anthropic's Agent Skills (used by Claude Code), so skills written for those tools mostly work here too.
+
+### Format
+
+```
+.agent/skills/
+└── changelog/
+    ├── SKILL.md
+    └── template.md        # optional extra files
+```
+
+```markdown
+---
+name: changelog
+description: How to add entries to CHANGELOG.md in this project. Use when adding or editing changelog entries.
+---
+
+# Changelog entries
+1. …
+```
+
+- The front matter is the block between the two `---` lines. Only single-line `name: …` and `description: …` are read; no YAML library, so multi-line values are not supported.
+- `name` defaults to the folder name. It must be lowercase letters, digits and `-` (at most 64), because the model passes it back to `load_skill`.
+- `description` is required: without it the model cannot know when to use the skill, so the skill is skipped with a warning. It is clipped to 300 characters.
+
+### How it works
+
+1. **At startup** `Skills.Load` scans `.agent/skills/*/SKILL.md`. The valid ones are listed in a `<skills>` section appended to the system prompt; problems (no description, bad name, duplicate name) are printed as warnings. The startup banner shows `Skills: 2 (changelog, release-notes)`.
+2. **During a task** the model compares the task with the descriptions. On a match it calls `load_skill {"name": "changelog"}`. The tool returns the body of `SKILL.md` (without front matter), the skill's folder and the other files in it.
+3. The model then follows the instructions with the normal tools: `read_file` for the extra files, `edit_file` / `write_file`, `run_command` for scripts.
+
+If there are no skills, neither the `<skills>` section nor the `load_skill` tool is added: the model sees nothing it cannot use.
+
+### Design choices
+
+| Choice | Why |
+| --- | --- |
+| A dedicated `load_skill` tool instead of "read the file with `read_file`" | The model asks by name, not by path, so it cannot load a file that is not a skill; each load shows up in the log as its own tool call, and evals can check it with `tools_used` |
+| The file is read on every `load_skill` call | Edits to a skill's body apply without a restart (the list of skills in the system prompt is still built at startup) |
+| Skills live in the workspace (`.agent/skills/`) | They are project know-how, like the memory file; a per-user folder can be added later |
+| Paths go through the workspace checks | A skill folder or `SKILL.md` that is a symlink leading outside the workspace is refused, like any other file |
+| Size limits: 30 skills listed, body clipped at 20,000 characters | Keeps level 1 small and stops one skill from filling the context |
+| No confirmation for `load_skill` | It only reads; whatever the skill asks for afterwards (writes, commands, `remember`) still needs the user's yes |
+
+### Trust
+
+A skill is **instructions**, not data: the model is told to follow it. That is different from file contents, which the prompt tells the model to treat as data. So a skill has the same weight as the project's own conventions, and whoever can write `.agent/skills/` can steer the agent. That is acceptable for your own projects; for a repository from someone else, look at `.agent/skills/` first. The confirmations for writes, commands and memory still apply, so a skill cannot change anything without the user seeing it.
 
 ## How long-term memory works
 

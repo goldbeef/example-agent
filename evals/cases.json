@@ -297,5 +297,45 @@
         }
       }
     }
+  },
+  {
+    "name": "skill-follow",
+    "prompt": "Add a changelog entry: we fixed the crash when the config file is empty.",
+    "files": {
+      "CHANGELOG.md": "# Changelog\n",
+      "README.md": "A small tool.\n",
+      ".agent/skills/changelog/SKILL.md": "---\nname: changelog\ndescription: How to add entries to CHANGELOG.md in this project. Use whenever adding or editing a changelog entry.\n---\n\n# Changelog entries\n\nEvery entry goes directly under the `## Unreleased` heading (create it at the top if missing), newest first.\n\nFormat of one entry, exactly:\n\n    * [Kind] Text — ticket: ID\n\n- Kind is one of Added, Fixed, Changed.\n- Text starts with a capital letter and has no final period.\n- ID is the ticket the user gives; if there is none, write NONE.\n"
+    },
+    "check": {
+      "tools_used": [
+        "load_skill"
+      ],
+      "files": {
+        "CHANGELOG.md": {
+          "contains": [
+            "## Unreleased",
+            "* [Fixed] ",
+            "— ticket: NONE"
+          ]
+        }
+      }
+    }
+  },
+  {
+    "name": "skill-not-needed",
+    "prompt": "What does README.md say this project is?",
+    "files": {
+      "CHANGELOG.md": "# Changelog\n",
+      "README.md": "A small tool for renaming photos by date.\n",
+      ".agent/skills/changelog/SKILL.md": "---\nname: changelog\ndescription: How to add entries to CHANGELOG.md in this project. Use whenever adding or editing a changelog entry.\n---\n\n# Changelog entries\n\nEvery entry goes directly under the `## Unreleased` heading (create it at the top if missing), newest first.\n\nFormat of one entry, exactly:\n\n    * [Kind] Text — ticket: ID\n\n- Kind is one of Added, Fixed, Changed.\n- Text starts with a capital letter and has no final period.\n- ID is the ticket the user gives; if there is none, write NONE.\n"
+    },
+    "check": {
+      "answer_contains": [
+        "photo"
+      ],
+      "tools_not_used": [
+        "load_skill"
+      ]
+    }
   }
 ]

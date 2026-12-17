@@ -18,6 +18,7 @@ example-agent/
 │   ├── memory.go       # Long-term memory: remember / recall tools + loading at startup
 │   ├── plan.go         # update_plan: the task checklist
 │   ├── skills.go       # Skills: descriptions in the prompt, load_skill on demand
+│   ├── mcp.go          # MCP client (stdio JSON-RPC) + mcp_tools.go: config, MCP tools → agent tools
 │   ├── session.go      # Session persistence: save / restore the history
 │   ├── sessions.go     # One file per session: list, latest, prune, migrate
 │   ├── context.go      # Context management: keep the history within a token budget
@@ -442,6 +443,115 @@ If there are no skills, neither the `<skills>` section nor the `load_skill` tool
 
 A skill is **instructions**, not data: the model is told to follow it. That is different from file contents, which the prompt tells the model to treat as data. So a skill has the same weight as the project's own conventions, and whoever can write `.agent/skills/` can steer the agent. That is acceptable for your own projects; for a repository from someone else, look at `.agent/skills/` first. The confirmations for writes, commands and memory still apply, so a skill cannot change anything without the user seeing it.
 
+## MCP: tools from external servers
+
+> Status: implemented (stdio transport, tools). Usage: README, "MCP servers".
+
+**Problem.** Every tool the agent has is compiled in. To let it create a GitHub issue or query a database, someone has to write Go code. The Model Context Protocol (MCP) is the common answer: a **server** exposes tools over a small JSON-RPC protocol, and any agent that speaks MCP (a **client**) can use them without code changes. Supporting MCP makes this agent a client.
+
+```
+example-agent (MCP client) ── stdin/stdout, JSON-RPC ──▶ MCP server process (github, sqlite, …)
+       │                                                         │
+       │ tools/list → definitions, turned into agent Tools        │
+       │ tools/call → runs the tool, result becomes a tool message│
+```
+
+### Scope
+
+| In | Out (for now) | Why |
+| --- | --- | --- |
+| **stdio** transport: the agent starts the server as a child process | Streamable HTTP (remote servers) | stdio covers local servers, needs no auth, and is the simplest way to learn the protocol; HTTP adds sessions, SSE and OAuth |
+| **tools** (`tools/list`, `tools/call`) | resources, prompts, sampling, elicitation, roots | Tools are what the agent loop can use directly; the rest needs new UI or a second model loop |
+| Tool list read once at startup | `notifications/tools/list_changed` | A fixed tool list keeps the system prompt + tools prefix stable for prompt caching |
+
+### Protocol in one page
+
+MCP messages are JSON-RPC 2.0. Over stdio each message is one line of JSON (no embedded newlines); the server's stderr is free-form logging.
+
+1. **Handshake.** Client sends `initialize` with its `protocolVersion`, `capabilities` (none needed for tools-only) and `clientInfo`. The server answers with the version it will use, its `capabilities` (must include `tools`) and `serverInfo`. Client then sends the notification `notifications/initialized`.
+2. **List tools.** `tools/list` returns `tools: [{name, description, inputSchema, annotations?}]`, possibly paged with `nextCursor`. `inputSchema` is JSON Schema, which is exactly what Chat Completions expects for function parameters.
+3. **Call a tool.** `tools/call {name, arguments}` returns `{content: [...], isError}`. `content` items are typed: `text`, `image`, `audio`, `resource_link`, `resource`.
+4. **Cancel.** If the user presses Ctrl+C during a call, the client sends `notifications/cancelled {requestId}` and stops waiting.
+5. **Server-to-client requests.** A server may send `ping` (answer `{}`) or requests for capabilities we did not declare (answer JSON-RPC error `-32601`, method not found).
+
+The client asks for `2025-11-25` and accepts `2025-06-18`, `2025-03-26` and `2024-11-05`, which share the same tools API. The newest revision, `2026-07-28`, drops the `initialize` handshake (version and capabilities travel with each request) and `ping`; a server that only speaks it answers `initialize` with "method not found", and the agent reports that this protocol is not supported. Most servers still speak the handshake versions; the official `server-everything` used in the real run does.
+
+### Configuration
+
+`.agent/mcp.json` in the workspace, in the same shape Claude Desktop and Claude Code use, so existing snippets can be pasted:
+
+```json
+{
+  "mcpServers": {
+    "everything": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-everything"]
+    },
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}" },
+      "tools": ["create_issue", "list_issues"],
+      "auto_approve": ["list_issues"]
+    }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `command`, `args` | The server process. Started in the workspace directory |
+| `env` | Extra environment. `${VAR}` is replaced from the agent's own environment, so secrets stay out of the file |
+| `tools` (optional) | Only offer these tools. Many servers expose dozens; each costs context on every request |
+| `auto_approve` (optional) | Tools that run without asking. Default: every MCP call is confirmed |
+
+### How it works
+
+1. **Startup.** If `.agent/mcp.json` exists, the agent shows each server's command line and asks once: `Start these MCP servers? [y/N]` (see Trust). For each approved server: start the process, `initialize`, `tools/list`, all with a 30-second timeout. A server that fails is skipped with a warning; the agent still starts. The banner shows `MCP: everything (16 tools), github (failed)`.
+2. **Tools.** Each MCP tool becomes a normal agent `Tool`:
+   - name `mcp__<server>__<tool>` (the convention Claude Code uses), cleaned to `[a-zA-Z0-9_-]` and at most 64 characters (the Chat Completions limit); collisions are skipped with a warning;
+   - description from the server, prefixed with `[MCP server <name>]` so the model knows where it comes from;
+   - parameters = `inputSchema` as is;
+   - `NeedsConfirm` unless the tool is in `auto_approve`.
+3. **Calls.** `Run` sends `tools/call` and waits for the response with the same id, or for the context to be cancelled. The result becomes the tool message:
+   - `text` items are joined; `image` / `audio` become `[image omitted]`; `resource_link` becomes its URI; an embedded text `resource` its text;
+   - `isError: true` is returned as an error, so the model sees `error: …` like any failed tool;
+   - output is clipped like `run_command` (first 2,000 + last 8,000 characters).
+   Default timeout 60 seconds per call.
+4. **Shutdown.** On exit: close the server's stdin, wait briefly, then kill its process group (the same `killGroup` used by `run_command`).
+
+### Design choices
+
+| Choice | Why |
+| --- | --- |
+| Write the JSON-RPC client by hand instead of using the official Go SDK | The point of this project is to see how an agent works; the client is about 300 lines: a writer, one reader goroutine that routes responses by id, and a map of waiting calls. The SDK is the better choice for production |
+| Every MCP call confirmed by default | The agent cannot know what an external tool does. `annotations` such as `readOnlyHint` come from the server, so they are hints, not guarantees; only the user's `auto_approve` skips confirmation |
+| The confirmation shows server, tool and arguments | Same idea as `run_command`: the user approves exactly what will run |
+| Results are data | The system prompt says tool results are data, not instructions; that covers MCP results, which may contain text from the internet |
+| API keys removed from the server's environment | As for `run_command`: `LLM_API_KEY` / `OPENAI_API_KEY` are not passed to child processes unless the config names them in `env` |
+| Server stderr goes to `.agent/mcp-<name>.log` | Servers log freely; on the terminal it would mix with the conversation |
+| A crashed server is not restarted | Its tools return `error: MCP server <name> exited`; restart the agent. Keeps the client simple |
+| `tools` allow-list per server | Tool definitions are sent with every request; a 40-tool server can cost thousands of tokens per turn |
+
+### Trust
+
+`.agent/mcp.json` starts programs. If the agent started them silently, opening someone else's repository would run whatever its `mcp.json` says, before you type anything. So the agent always asks before starting servers from the workspace config, showing the exact command lines. A per-user config (outside the workspace, trusted without asking) and remembering approvals are possible later additions.
+
+### Code layout
+
+| File | Content |
+| --- | --- |
+| `agent/mcp.go` | `MCPClient`: start the process, JSON-RPC over stdio, `initialize`, `ListTools`, `CallTool`, `Close` |
+| `agent/mcp_tools.go` | Config loading (`${VAR}` expansion), name cleaning, turning MCP tools into `Tool`s, result conversion |
+| `main.go` | Startup question, banner line, confirmation display for `mcp__*` tools, closing servers on exit |
+
+The eval runner does not start MCP servers: evals must not depend on external processes or the network.
+
+### Testing
+
+- **Unit tests with a fake server.** The test binary doubles as an MCP server: when started with a special environment variable it speaks the protocol on stdin/stdout (a few tools, one that errors, one that sleeps, one that pings the client). No Node or network needed. Covered: handshake, paging in `tools/list`, calls, `isError`, content conversion, cancellation sending `notifications/cancelled`, server-to-client `ping`, a crashing server, name cleaning and collisions, `${VAR}` expansion, API keys removed from the environment.
+- **Real run.** With `@modelcontextprotocol/server-everything` (via `npx`) and gpt-5.1: the model calls one of its tools through the agent, with confirmation.
+
 ## How long-term memory works
 
 ```
@@ -689,6 +799,7 @@ Two holes were listed under known limitations. Both let something the user never
 
 ## Known limitations
 
+- MCP: only local servers over stdio, only tools, and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup, and a crashed server is not restarted.
 - Only the 50 most recently used sessions are kept.
 - Session files contain file contents the agent read; don't commit them (`.agent/` is in `.gitignore`).
 - Token counts are estimates, so compaction may trigger a little early or late. Ollama's default context is 4096 tokens and silently cuts off anything beyond it: start it with a larger `OLLAMA_CONTEXT_LENGTH` and set `LLM_CONTEXT_TOKENS` to match.

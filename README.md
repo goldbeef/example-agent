@@ -93,6 +93,7 @@ URLs and model names change; check each provider's docs. The model must support 
 | `forget` | Removes one long-term memory entry (the confirmation shows exactly which) | **Yes** |
 | `recall` | Looks up long-term memory | No |
 | `load_skill` | Loads the full instructions of a skill from `.agent/skills/` (only offered when there are skills) | No |
+| `mcp__<server>__<tool>` | Tools from the MCP servers in `.agent/mcp.json`. See [MCP servers](#mcp-servers) | **Yes**, unless listed in `auto_approve` |
 
 ## Where data is stored
 
@@ -101,6 +102,8 @@ The agent keeps its data in the workspace's `.agent/` directory:
 | File | Contents |
 | --- | --- |
 | `.agent/skills/<name>/SKILL.md` | Skills: instructions for specific kinds of tasks. Only the `description` from the front matter is in the system prompt; the agent loads the rest with `load_skill` when a task matches. See [Skills](#skills) |
+| `.agent/mcp.json` | MCP servers to start (asked at every startup). See [MCP servers](#mcp-servers) |
+| `.agent/mcp-<name>.log` | What each MCP server wrote to its stderr |
 | `.agent/memory.md` | Long-term memory, one entry per line. Safe to edit by hand. Sent with every request, so keep it short: startup warns when it passes 10% of the context budget |
 | `.agent/sessions/<id>.json` | One file per session (full history), used by `-c` / `-r`; the 50 most recently used are kept |
 | `.agent/sessions/<id>.archive.jsonl` | What context compaction removed from that session, in full (one JSON line per step); for people, never read by the agent |
@@ -188,6 +191,78 @@ Unrelated tasks don't load it. If the agent misses a skill it should have used, 
 - **What if there are no skills?** Then there is no skills section in the prompt and no `load_skill` tool.
 - **Is it safe?** A skill is followed as **instructions**, not treated as data, so whoever can write `.agent/skills/` can steer the agent. Check that folder before working in someone else's repository. Writes, commands and memory changes still need your confirmation, and a skill folder that is a symlink leading outside the workspace is refused.
 
+## MCP servers
+
+The agent is an MCP client: tools from [Model Context Protocol](https://modelcontextprotocol.io) servers become agent tools, without code changes. Local servers over stdio are supported (not remote HTTP servers), and only their tools (not resources or prompts). Design: [MCP](docs/implementation.md#mcp-tools-from-external-servers).
+
+### 1. Configure servers
+
+Create `.agent/mcp.json` in the workspace. The format is the same as Claude Desktop and Claude Code, so existing snippets can be pasted:
+
+```json
+{
+  "mcpServers": {
+    "everything": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-everything"]
+    },
+    "github": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-github"],
+      "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "${GITHUB_TOKEN}" },
+      "tools": ["create_issue", "list_issues"],
+      "auto_approve": ["list_issues"]
+    }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `command`, `args` | How to start the server. It runs in the workspace directory |
+| `env` (optional) | Extra environment variables. `${VAR}` is taken from your environment, so tokens stay out of the file; a `${VAR}` that is not set stops that server from starting |
+| `tools` (optional) | Offer only these tools. Every tool definition is sent with every request, so trimming a big server saves tokens |
+| `auto_approve` (optional) | Tools that run without asking. By default every MCP call is confirmed |
+
+### 2. Start the agent
+
+The agent shows the commands and asks before starting anything:
+
+```
+This workspace configures MCP servers (.agent/mcp.json). Starting them runs:
+    everything: npx -y @modelcontextprotocol/server-everything
+  Start them? [y/N] y
+File assistant started
+  …
+  MCP:       everything (16 tools)
+```
+
+A server that fails to start is reported with the reason, and the agent starts without it. Each server's own log output goes to `.agent/mcp-<name>.log`.
+
+### 3. Just ask
+
+The tools are named `mcp__<server>__<tool>`; the model picks them like any other tool, and you confirm each call:
+
+```
+> Echo 'hello mcp' and add 17 and 25 with the MCP tools
+  🔧 mcp__everything__echo {"message": "hello mcp"}
+  ⚠️  the agent wants to call MCP tool echo on server everything with:
+    {
+      "message": "hello mcp"
+    }
+  Allow? [y/N] y
+  🔧 mcp__everything__get-sum {"a": 17, "b": 25}
+  …
+```
+
+### Notes
+
+- **Trust.** `mcp.json` starts programs, which is why the agent always asks first; check it before saying yes in someone else's repository. The servers don't receive `LLM_API_KEY` / `OPENAI_API_KEY` unless you put them in `env`.
+- **Ctrl+C** during an MCP call cancels just that call; the server is told to stop it.
+- **Changes** to `mcp.json`, or tools a server adds later, take effect on the next start.
+- A server that crashes is not restarted: its tools return an error until you restart the agent.
+- Evals never start MCP servers.
+
 ## Project layout
 
 ```
@@ -199,6 +274,8 @@ Unrelated tasks don't load it. If the agent misses a skill it should have used, 
 │   ├── memory.go       # Long-term memory
 │   ├── plan.go         # update_plan: the task checklist
 │   ├── skills.go       # Skills: list descriptions, load_skill on demand
+│   ├── mcp.go          # MCP client: JSON-RPC over stdio, handshake, tools/list, tools/call
+│   ├── mcp_tools.go    # mcp.json, MCP tools → agent tools
 │   ├── session.go      # Session persistence
 │   ├── context.go      # Context management: elide old tool outputs, summarize old turns
 │   ├── observe.go      # Token usage and the JSON Lines event log
@@ -236,6 +313,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio, tools).
 
-Ideas for later: running commands in a sandbox, more eval cases.
+Ideas for later: running commands in a sandbox, more eval cases, MCP over HTTP, MCP resources and prompts.

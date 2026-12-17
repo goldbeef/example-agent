@@ -78,6 +78,15 @@ func main() {
 		fmt.Fprintln(os.Stderr, "failed to read long-term memory:", err)
 		os.Exit(1)
 	}
+	stdin := bufio.NewReader(os.Stdin)
+	readLine := func() (string, bool) {
+		line, err := stdin.ReadString('\n')
+		if err != nil && line == "" {
+			return "", false
+		}
+		return strings.TrimSpace(line), true
+	}
+
 	// Skills: only their descriptions go into the system prompt; load_skill fetches one when a task needs it.
 	skillSet := agent.Skills{WS: ws}
 	skills, skillWarnings, err := skillSet.Load()
@@ -90,6 +99,14 @@ func main() {
 	if len(skills) > 0 {
 		tools = append(tools, skillSet.Tool(skills))
 	}
+	// MCP: tools from external servers in .agent/mcp.json, started only after the user approves.
+	taken := map[string]bool{}
+	for _, t := range tools {
+		taken[t.Def.Name] = true
+	}
+	mcpSet := startMCP(root, taken, readLine)
+	defer mcpSet.close()
+	tools = append(tools, mcpSet.tools...)
 	a := agent.New(openai.NewClient(opts...), model, agent.SystemPrompt+agent.SkillsPromptSection(skills)+memSection, tools)
 	contextTokens, err := strconv.Atoi(getenv("LLM_CONTEXT_TOKENS", "32000"))
 	if err != nil {
@@ -112,15 +129,6 @@ func main() {
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
-	}
-
-	stdin := bufio.NewReader(os.Stdin)
-	readLine := func() (string, bool) {
-		line, err := stdin.ReadString('\n')
-		if err != nil && line == "" {
-			return "", false
-		}
-		return strings.TrimSpace(line), true
 	}
 
 	// Streaming: print the model's text as it arrives. streamed holds what the current model call
@@ -164,6 +172,8 @@ func main() {
 			_ = json.Unmarshal(input, &in)
 			fmt.Printf("  ⚠️  the agent wants to edit %s:\n%s\n%s\n  Allow? [y/N] ", in.Path,
 				prefixLines(truncate(in.OldText, 800), "    - "), prefixLines(truncate(in.NewText, 800), "    + "))
+		} else if info, ok := mcpSet.info[name]; ok {
+			confirmMCP(info, input)
 		} else {
 			var in struct{ Path, Content string }
 			_ = json.Unmarshal(input, &in)
@@ -221,10 +231,13 @@ func main() {
 		}
 		skillInfo = fmt.Sprintf("%d (%s)", len(skills), strings.Join(names, ", "))
 	}
-	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Skills:    %s\n  Session:   %s\n  Context:   %d-token budget\n  Log:       %s\n",
-		root, model, baseURL, memInfo, skillInfo, sessionInfo, contextTokens, logPath)
+	fmt.Printf("File assistant started\n  Workspace: %s\n  Model:     %s @ %s\n  Memory:    %s\n  Skills:    %s\n  MCP:       %s\n  Session:   %s\n  Context:   %d-token budget\n  Log:       %s\n",
+		root, model, baseURL, memInfo, skillInfo, mcpSet.banner, sessionInfo, contextTokens, logPath)
 	for _, w := range skillWarnings {
 		fmt.Println("  ⚠️  skill " + w)
+	}
+	for _, w := range mcpSet.warnings {
+		fmt.Println("  ⚠️  " + w)
 	}
 	if memWarning != "" {
 		fmt.Println(memWarning)
@@ -246,6 +259,7 @@ func main() {
 			mu.Unlock()
 			if cancel == nil {
 				fmt.Println()
+				mcpSet.close() // os.Exit skips deferred calls
 				os.Exit(0)
 			}
 			fmt.Print("\n  ⏹️  cancelling… (press Enter if a confirmation prompt is open)\n")

@@ -22,6 +22,8 @@ var errAborted = errors.New("aborted at the prompt")
 // errAborted for Ctrl+C. history adds the line to the ↑/↓ history (tasks yes, y/n answers no).
 type console interface {
 	ReadLine(prompt string, history bool) (string, error)
+	// SetCompleter sets what Tab completes (on a terminal; elsewhere it does nothing).
+	SetCompleter(func(line string) []string)
 	Close()
 }
 
@@ -54,6 +56,8 @@ func (p *plainConsole) ReadLine(prompt string, _ bool) (string, error) {
 	}
 	return strings.TrimSpace(line), nil
 }
+
+func (p *plainConsole) SetCompleter(func(string) []string) {}
 
 func (p *plainConsole) Close() {}
 
@@ -104,6 +108,12 @@ func (c *linerConsole) ReadLine(prompt string, history bool) (string, error) {
 		c.l.AppendHistory(line)
 	}
 	return line, nil
+}
+
+// SetCompleter: bash-style Tab completion (complete the common part, a second Tab lists the candidates).
+func (c *linerConsole) SetCompleter(f func(line string) []string) {
+	c.l.SetCompleter(f)
+	c.l.SetTabCompletionStyle(liner.TabPrints)
 }
 
 // Close restores the terminal. It must run on every way out of the program.

@@ -179,6 +179,28 @@ Details:
 
 **Testing.** Unit tests cover the plain implementation and the mapping of Ctrl+C/Ctrl+D. The terminal behaviour is tested end to end in a pseudo-terminal (Python `pty`): type Chinese text, Backspace and arrow keys, then check the exact text the model received in the session file; ↑ recalls the last task; Ctrl+C at a confirmation cancels the task without writing the file; Ctrl+C at the prompt quits.
 
+## Slash commands and Tab completion
+
+**Problem.** Everything typed at the prompt went to the model. Looking up which MCP tools or skills are loaded meant asking the model (a paid call, and the answer is the model's paraphrase) or restarting with `-mcp`. Using a particular skill meant hoping the model would match its description.
+
+**Design.** A line whose first word looks like `/name` is a command for the agent itself, handled locally, with no model call. Everything else goes to the model as before.
+
+| Command | Effect |
+| --- | --- |
+| `/help` | Lists the commands, including one per skill |
+| `/mcp` | The started MCP servers: metadata and tools, the same printout as `-mcp` (or why none were started) |
+| `/skills` | Each skill's name, description and folder |
+| `/<skill> <task>` | Runs `<task>` with that skill: the model is told to load it first, e.g. `/changelog fixed the login bug` |
+| `/exit` | Quits, like `exit` |
+
+**What counts as a command.** The first word must be `/` followed by lowercase letters, digits and `-` (the same rule as skill names), e.g. `/mcp`. A line such as `/etc/hosts 里写了什么？` starts with a path, not a command word, so it goes to the model unchanged. An unknown command word (`/mpc`) is reported locally with a pointer to `/help`, instead of being sent to the model by mistake.
+
+**Skills as commands.** `/<skill> <task>` sends the model `Use the skill "<skill>" for this task (call load_skill first): <task>`. The model still loads the skill through `load_skill`, so the log, evals and the progressive-disclosure design stay the same; the command only removes the guesswork about whether the skill applies. Without a task it prints how to use it. A built-in command wins if a skill has the same name; `/skills` says so.
+
+**Tab completion.** On a terminal, Tab completes command words using liner's completer, in bash style (`TabPrints`): the first Tab completes as far as the candidates agree, the next one prints them all. So `/` Tab Tab lists every command, `/m` Tab becomes `/mcp`. Only the first word of a line starting with `/` is completed; Tab elsewhere does nothing. A drop-down menu that opens while typing (as in Claude Code) would need a full-screen terminal UI library and a rewrite of all output; Tab completion gets most of the benefit with the line editor already in use.
+
+**Code.** `commands.go`: parsing, the command table, completion, and the handlers. The main loop asks it first; a skill command returns the task text to run, every other command is handled in place. `/mcp` reuses `printMCPServer` from `-mcp`, given the names of the built-in tools as they were before MCP tools were added, so the agent-side names come out the same.
+
 ## Observability: token usage and logs
 
 **Problem.** Two questions had no answer: *what did this cost?* and *what exactly did the agent do?* The screen shows tool names, but not how many model calls a task took, how many tokens each used, how long they took, or why a tool failed. Without that you cannot compare models, tune prompts or find where the money goes.

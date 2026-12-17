@@ -117,6 +117,10 @@ func main() {
 		con.Close() // os.Exit skips deferred calls
 		os.Exit(code)
 	}
+	builtinTools := map[string]bool{} // before MCP adds its names to taken, for /mcp
+	for k := range taken {
+		builtinTools[k] = true
+	}
 	mcpSet := startMCP(root, taken, readLine)
 	defer mcpSet.close()
 	tools = append(tools, mcpSet.tools...)
@@ -260,7 +264,7 @@ func main() {
 	if memWarning != "" {
 		fmt.Println(memWarning)
 	}
-	fmt.Println("Type a task, or exit to quit.")
+	fmt.Println("Type a task, /help for commands (Tab completes them), or exit to quit.")
 	if resumed {
 		printRecent(a.Transcript(), 6)
 	}
@@ -280,11 +284,25 @@ func main() {
 		}
 	}()
 
+	// Slash commands (/help, /mcp, /skills, /<skill> <task>) are handled here, without a model call.
+	cmds := &commands{out: os.Stdout, skills: skills, mcp: mcpSet, builtinTools: builtinTools}
+	con.SetCompleter(cmds.complete)
+
 	for {
 		fmt.Println()
 		input, err := con.ReadLine("> ", true)
 		if err != nil || input == "exit" { // Ctrl+D, Ctrl+C or end of input
 			return
+		}
+		if name, args, ok := parseSlash(input); ok {
+			task, quit := cmds.handle(name, args)
+			if quit {
+				return
+			}
+			if task == "" {
+				continue
+			}
+			input = task
 		}
 		if input == "" {
 			continue

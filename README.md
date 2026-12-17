@@ -61,6 +61,18 @@ Press Ctrl+C to stop the current task (the session carries on); at a confirmatio
 
 The prompt has line editing (by character, so Chinese text edits correctly): ←/→, Home/End, Ctrl+A/E/U/W, and ↑/↓ for earlier tasks in this run.
 
+Slash commands are handled by the agent itself, with no model call. Type `/` and press Tab twice to list them; Tab completes a command word.
+
+| Command | Effect |
+| --- | --- |
+| `/help` | List the commands |
+| `/mcp` | Show the started MCP servers and their tools (same as `-mcp`) |
+| `/skills` | List the skills with their descriptions |
+| `/<skill> <task>` | Run the task with that skill, e.g. `/changelog fixed the login bug` |
+| `/exit` | Quit |
+
+A line that starts with a path, such as `/etc/hosts …`, is not a command and goes to the model as usual.
+
 ## Configuration
 
 | Variable | Purpose | Default |
@@ -331,6 +343,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio, tools), line editing at the prompt.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio, tools), line editing at the prompt, slash commands with Tab completion.
 
 Ideas for later: running commands in a sandbox, more eval cases, MCP over HTTP, MCP resources and prompts.

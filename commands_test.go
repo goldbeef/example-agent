@@ -1,0 +1,101 @@
+package main
+
+import (
+	"strings"
+	"testing"
+
+	"example-agent/agent"
+)
+
+func TestParseSlash(t *testing.T) {
+	cases := []struct {
+		line, name, args string
+		ok               bool
+	}{
+		{"/mcp", "mcp", "", true},
+		{"  /changelog   fixed the login bug ", "changelog", "fixed the login bug", true},
+		{"/add-eval-case 测试端口", "add-eval-case", "测试端口", true},
+		{"/etc/hosts 里写了什么？", "", "", false}, // a path, not a command
+		{"/Users/me/a.txt", "", "", false},
+		{"/MCP", "", "", false}, // command words are lowercase
+		{"/", "", "", false},
+		{"what does /mcp do", "", "", false},
+		{"hello", "", "", false},
+	}
+	for _, c := range cases {
+		name, args, ok := parseSlash(c.line)
+		if name != c.name || args != c.args || ok != c.ok {
+			t.Errorf("parseSlash(%q) = %q, %q, %v", c.line, name, args, ok)
+		}
+	}
+}
+
+func testCommands(out *strings.Builder) *commands {
+	return &commands{out: out, skills: []agent.Skill{
+		{Name: "mysql", Description: "How to query MySQL", Dir: ".agent/skills/mysql"},
+		{Name: "changelog", Description: "How to add changelog entries", Dir: ".agent/skills/changelog"},
+		{Name: "help", Description: "a skill shadowed by the built-in", Dir: ".agent/skills/help"},
+	}, mcp: mcpSetup{banner: "not started (declined)"}}
+}
+
+func TestComplete(t *testing.T) {
+	c := testCommands(&strings.Builder{})
+	if got := strings.Join(c.complete("/"), " "); got != "/help /mcp /skills /exit /changelog /mysql" {
+		t.Errorf("/ → %s", got)
+	}
+	if got := strings.Join(c.complete("/m"), " "); got != "/mcp /mysql" {
+		t.Errorf("/m → %s", got)
+	}
+	if got := c.complete("/ch"); len(got) != 1 || got[0] != "/changelog" {
+		t.Errorf("/ch → %v", got)
+	}
+	for _, line := range []string{"", "hello", "/mcp foo", "/zzz"} {
+		if got := c.complete(line); len(got) != 0 {
+			t.Errorf("%q → %v, want nothing", line, got)
+		}
+	}
+}
+
+func TestHandle(t *testing.T) {
+	var out strings.Builder
+	c := testCommands(&out)
+
+	run := func(line string) (string, bool, string) {
+		out.Reset()
+		name, args, ok := parseSlash(line)
+		if !ok {
+			t.Fatalf("%q is not a command", line)
+		}
+		task, quit := c.handle(name, args)
+		return task, quit, out.String()
+	}
+
+	if _, quit, _ := run("/exit"); !quit {
+		t.Error("/exit must quit")
+	}
+	task, quit, text := run("/help")
+	if task != "" || quit || !strings.Contains(text, "/mcp") || !strings.Contains(text, "/changelog <task>") ||
+		strings.Contains(text, "/help <task>") {
+		t.Errorf("/help: %q", text)
+	}
+	if _, _, text := run("/skills"); !strings.Contains(text, "mysql  (.agent/skills/mysql)\n      How to query MySQL") ||
+		!strings.Contains(text, "/help is a built-in command") {
+		t.Errorf("/skills: %q", text)
+	}
+	if _, _, text := run("/mcp"); text != "MCP: not started (declined)\n" {
+		t.Errorf("/mcp without servers: %q", text)
+	}
+
+	// A skill command becomes a task for the model; without a task it explains itself.
+	task, _, _ = run("/changelog fixed the login bug")
+	if task != `Use the skill "changelog" for this task (call load_skill first): fixed the login bug` {
+		t.Errorf("skill task = %q", task)
+	}
+	if task, _, text := run("/changelog"); task != "" || !strings.Contains(text, "Usage: /changelog <task>") {
+		t.Errorf("skill without task: %q %q", task, text)
+	}
+	// Unknown commands stay local instead of reaching the model.
+	if task, _, text := run("/mpc"); task != "" || !strings.Contains(text, "Unknown command /mpc") {
+		t.Errorf("unknown: %q %q", task, text)
+	}
+}

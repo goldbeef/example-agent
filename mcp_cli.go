@@ -18,7 +18,8 @@ type mcpSetup struct {
 	info     map[string]agent.MCPToolInfo // agent tool name → server and tool, for the confirmation prompt
 	banner   string                       // the "MCP:" line of the startup banner
 	warnings []string
-	close    func() // stops the servers and closes their log files
+	servers  []mcpServer // as started, for /mcp
+	close    func()      // stops the servers and closes their log files
 }
 
 // mcpServer is one configured server after the start attempt.
@@ -104,7 +105,7 @@ func launchMCP(root string, readLine func(prompt string) (string, error)) (serve
 // taken holds the names of the tools the agent already has.
 func startMCP(root string, taken map[string]bool, readLine func(prompt string) (string, error)) mcpSetup {
 	servers, status, close, err := launchMCP(root, readLine)
-	setup := mcpSetup{banner: status, close: close, info: map[string]agent.MCPToolInfo{}}
+	setup := mcpSetup{banner: status, close: close, info: map[string]agent.MCPToolInfo{}, servers: servers}
 	if err != nil {
 		setup.warnings = append(setup.warnings, err.Error())
 	}

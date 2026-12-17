@@ -146,6 +146,8 @@ Details:
 
 ## Line editing at the prompt
 
+> The line editor described here, `peterh/liner`, was later replaced by `elk-language/go-prompt` to show a command menu while typing; see "Command menu while typing". The goals and the behaviour of Ctrl+C, Ctrl+D and history are unchanged.
+
 **Problem.** Input was read with `bufio.Reader.ReadString('\n')`, so the terminal itself did the editing in "cooked" mode. That editing works on **bytes**: Backspace after a Chinese character (3 bytes in UTF-8) removes only its last byte, and the model receives broken text such as `都有哪��表格`. Arrow keys insert escape codes (`^[[D`) instead of moving the cursor, and there is no history.
 
 **Goals:** editing by character, with CJK characters 2 columns wide; ←/→, Home/End, Ctrl+A/E/U/W; ↑/↓ history of tasks; Ctrl+C keeps its meaning; nothing changes when input is not a terminal (pipes, scripts, the eval runner).
@@ -158,7 +160,8 @@ Details:
 | `golang.org/x/term` `Terminal` | Official and small, but counts every rune as 1 column, so the cursor drifts on Chinese text |
 | `chzyer/readline` | Popular, but unmaintained since 2022, and it reads stdin in a background goroutine even between prompts |
 | `ergochat/readline` | Maintained fork of the above; larger API than needed |
-| **`peterh/liner`** | ✅ Maintained (2026), small API (`Prompt`, `AppendHistory`), CJK widths via go-runewidth, reads stdin only during a prompt |
+| `peterh/liner` | Used first: maintained (2026), small API, CJK widths via go-runewidth, reads stdin only during a prompt. Replaced because it cannot show a menu while typing |
+| **`elk-language/go-prompt`** | ✅ Used now; see "Command menu while typing" below |
 
 **How it works.** All input already goes through one function, `readLine`; it becomes `readLine(prompt)`, backed by an `input` with two implementations:
 
@@ -179,7 +182,7 @@ Details:
 
 **Testing.** Unit tests cover the plain implementation and the mapping of Ctrl+C/Ctrl+D. The terminal behaviour is tested end to end in a pseudo-terminal (Python `pty`): type Chinese text, Backspace and arrow keys, then check the exact text the model received in the session file; ↑ recalls the last task; Ctrl+C at a confirmation cancels the task without writing the file; Ctrl+C at the prompt quits.
 
-## Slash commands and Tab completion
+## Slash commands
 
 **Problem.** Everything typed at the prompt went to the model. Looking up which MCP tools or skills are loaded meant asking the model (a paid call, and the answer is the model's paraphrase) or restarting with `-mcp`. Using a particular skill meant hoping the model would match its description.
 
@@ -197,9 +200,42 @@ Details:
 
 **Skills as commands.** `/<skill> <task>` sends the model `Use the skill "<skill>" for this task (call load_skill first): <task>`. The model still loads the skill through `load_skill`, so the log, evals and the progressive-disclosure design stay the same; the command only removes the guesswork about whether the skill applies. Without a task it prints how to use it. A built-in command wins if a skill has the same name; `/skills` says so.
 
-**Tab completion.** On a terminal, Tab completes command words using liner's completer, in bash style (`TabPrints`): the first Tab completes as far as the candidates agree, the next one prints them all. So `/` Tab Tab lists every command, `/m` Tab becomes `/mcp`. Only the first word of a line starting with `/` is completed; Tab elsewhere does nothing. A drop-down menu that opens while typing (as in Claude Code) would need a full-screen terminal UI library and a rewrite of all output; Tab completion gets most of the benefit with the line editor already in use.
+**Completion.** Only the first word of a line starting with `/` is completed. The first version used liner's bash-style Tab completion; it was then replaced by a menu that opens while typing, see the next section.
 
 **Code.** `commands.go`: parsing, the command table, completion, and the handlers. The main loop asks it first; a skill command returns the task text to run, every other command is handled in place. `/mcp` reuses `printMCPServer` from `-mcp`, given the names of the built-in tools as they were before MCP tools were added, so the agent-side names come out the same.
+
+## Command menu while typing (go-prompt replaces liner)
+
+**Problem.** With liner, slash commands were completed bash-style: `/` Tab Tab printed a list of names that stayed on the screen, with no descriptions and no way to pick one. Claude Code opens a menu as soon as `/` is typed, narrows it with each character, shows what each command does, and lets ↑/↓ pick one.
+
+**Choice.** `github.com/elk-language/go-prompt`, a maintained fork (2026) of `c-bata/go-prompt` (unmaintained since 2021). It draws a drop-down of suggestions with descriptions under the input line, keeps the rest of the output as it is (no full-screen UI), and measures CJK widths with go-runewidth. A full-screen UI (`bubbletea`) would allow more, but every kind of output (streaming, confirmations, plan, usage line) would have to be rewritten.
+
+A prototype checked, in a pseudo-terminal: the menu on `/` with descriptions, narrowing, ↑/↓/Tab selection; Chinese editing (`aZbc 你们` from the same keystrokes as the liner test) with the cursor in the right column; a normal terminal while a task runs, so Ctrl+C is SIGINT; Ctrl+C at a confirmation; Ctrl+C/Ctrl+D at the prompt; history.
+
+**How it works.**
+
+| Prompt | Implementation |
+| --- | --- |
+| `> ` (tasks) | `Prompt.Run`: go-prompt owns the loop and calls the agent once per line. Before the call it puts the terminal back in normal mode and stops its own signal handling, so a running task gets Ctrl+C as SIGINT, as before |
+| `Allow? [y/N]`, `Start them? [y/N]` | `Prompt.Input` for one line, without a menu or history |
+| not a terminal (pipes, scripts, evals) | unchanged: print the prompt, read a line with `bufio` |
+
+So the console interface becomes `Loop(prompt, handle)` for the task prompt plus `ReadLine(prompt)` for questions; the main loop's body becomes the `handle` function. `Loop` returns why it stopped: the handler asked to quit (`/exit`, `exit`), Ctrl+C, or Ctrl+D / end of input.
+
+**Library pitfalls found by the prototype, and what the agent does about them:**
+
+| Pitfall | Handling |
+| --- | --- |
+| `Input()` asks the completer again after every key, also after ↓ inserted a suggestion, so the menu shrinks to the selected item and the next ↓ jumps back to what was typed | The task prompt uses `Run()`, which refreshes the menu only after real edits. Confirmations use `Input()` but have no menu |
+| Ctrl+C only clears the line (and the history) | A key binding records Ctrl+C and an exit checker ends the prompt: quit at `> `, "no" plus cancelling the task at a confirmation, as with liner |
+| Ctrl+D on an empty line and an empty Enter both return `""` from `Input()` | An Enter callback marks a real Enter; no Enter means Ctrl+D |
+| ↓ does not open the menu by default | `WithCompletionOnDown()` |
+| It clears the terminal window title after every prompt | The output writer is wrapped so that clearing the title does nothing |
+| It reads `/dev/tty`, not stdin | It is used only when stdin and stdout are terminals, as liner was |
+
+**What changes for the user.** Typing `/` shows the menu immediately (`/help`, `/mcp`, `/skills`, `/exit`, one entry per skill) with descriptions; it narrows as you type; ↑/↓ or Tab pick, Enter runs. Editing keys stay (←/→, Ctrl+A/E/U/W, ↑/↓ history when no menu is open). History now also holds slash commands, as in a shell.
+
+**Testing.** Unit tests for the plain console's loop and for the suggestions (descriptions, filtering, nothing for paths). End to end in a pseudo-terminal: the menu and selection, Chinese editing, a real task with a confirmation, Ctrl+C at a confirmation and during a task, Ctrl+D and Ctrl+C at the prompt, the window title left alone; plus a real `/changelog` run against gpt-5.1.
 
 ## Observability: token usage and logs
 

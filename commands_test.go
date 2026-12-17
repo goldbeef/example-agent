@@ -38,21 +38,48 @@ func testCommands(out *strings.Builder) *commands {
 	}, mcp: mcpSetup{banner: "not started (declined)"}}
 }
 
+func texts(ss []suggestion) string {
+	var out []string
+	for _, s := range ss {
+		out = append(out, s.Text)
+	}
+	return strings.Join(out, " ")
+}
+
 func TestComplete(t *testing.T) {
 	c := testCommands(&strings.Builder{})
-	if got := strings.Join(c.complete("/"), " "); got != "/help /mcp /skills /exit /changelog /mysql" {
+	all := c.complete("/")
+	if got := texts(all); got != "/help /mcp /skills /exit /changelog /mysql" {
 		t.Errorf("/ → %s", got)
 	}
-	if got := strings.Join(c.complete("/m"), " "); got != "/mcp /mysql" {
+	// Every entry says what it does; skills show their own description.
+	want := map[string]string{"/mcp": "show the MCP servers and their tools", "/mysql": "skill: How to query MySQL"}
+	for _, s := range all {
+		if s.Description == "" {
+			t.Errorf("%s has no description", s.Text)
+		}
+		if w, ok := want[s.Text]; ok && s.Description != w {
+			t.Errorf("%s: description %q, want %q", s.Text, s.Description, w)
+		}
+	}
+	if got := texts(c.complete("/m")); got != "/mcp /mysql" {
 		t.Errorf("/m → %s", got)
 	}
-	if got := c.complete("/ch"); len(got) != 1 || got[0] != "/changelog" {
-		t.Errorf("/ch → %v", got)
+	if got := texts(c.complete("/ch")); got != "/changelog" {
+		t.Errorf("/ch → %s", got)
 	}
-	for _, line := range []string{"", "hello", "/mcp foo", "/zzz"} {
+	for _, line := range []string{"", "hello", "/mcp foo", "/zzz", "/etc/hosts 里"} {
 		if got := c.complete(line); len(got) != 0 {
 			t.Errorf("%q → %v, want nothing", line, got)
 		}
+	}
+}
+
+func TestMenuDescriptionIsShort(t *testing.T) {
+	c := &commands{skills: []agent.Skill{{Name: "long", Description: strings.Repeat("很长的说明", 30) + "\nsecond line"}}}
+	d := c.complete("/l")[0].Description
+	if n := len([]rune(d)); n > len("skill: ")+61 || strings.Contains(d, "\n") || !strings.HasSuffix(d, "…") {
+		t.Errorf("description %q (%d runes)", d, n)
 	}
 }
 

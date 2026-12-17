@@ -81,7 +81,7 @@ func main() {
 	// Input: line editing on a terminal (see input.go). Close restores the terminal on the way out.
 	con := newConsole()
 	defer con.Close()
-	readLine := func(prompt string) (string, error) { return con.ReadLine(prompt, false) }
+	readLine := con.ReadLine
 	// The running task's cancel function: Ctrl+C (a signal, or at a confirmation prompt) calls it.
 	var mu sync.Mutex
 	var cancelTask context.CancelFunc
@@ -264,7 +264,7 @@ func main() {
 	if memWarning != "" {
 		fmt.Println(memWarning)
 	}
-	fmt.Println("Type a task, /help for commands (Tab completes them), or exit to quit.")
+	fmt.Println("Type a task, / for commands, or exit to quit.")
 	if resumed {
 		printRecent(a.Transcript(), 6)
 	}
@@ -288,24 +288,25 @@ func main() {
 	cmds := &commands{out: os.Stdout, skills: skills, mcp: mcpSet, builtinTools: builtinTools}
 	con.SetCompleter(cmds.complete)
 
-	for {
-		fmt.Println()
-		input, err := con.ReadLine("> ", true)
-		if err != nil || input == "exit" { // Ctrl+D, Ctrl+C or end of input
-			return
+	// go-prompt (on a terminal) owns the prompt loop and calls handle once per line; it ends on
+	// Ctrl+C or Ctrl+D at the prompt, or when handle returns true (exit, /exit).
+	handle := func(input string) bool { // true: quit
+		defer fmt.Println() // a blank line before the next prompt
+		if input == "exit" {
+			return true
 		}
 		if name, args, ok := parseSlash(input); ok {
 			task, quit := cmds.handle(name, args)
 			if quit {
-				return
+				return true
 			}
 			if task == "" {
-				continue
+				return false
 			}
 			input = task
 		}
 		if input == "" {
-			continue
+			return false
 		}
 		streamed.Reset()
 		ctx, cancel := context.WithCancel(context.Background())
@@ -339,7 +340,11 @@ func main() {
 		} else if err := sessions.Prune(sessionID); err != nil {
 			fmt.Println("failed to prune old sessions:", err)
 		}
+		return false
 	}
+	fmt.Println()
+	_ = con.Loop("> ", handle) // Ctrl+C, Ctrl+D and the end of input all just end the program
+
 }
 
 // prices are USD per million tokens; zero means not configured.

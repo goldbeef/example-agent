@@ -53,31 +53,32 @@ func isBuiltin(name string) bool {
 	return false
 }
 
-// names returns every command word, built-in first, then skills (sorted).
-func (c *commands) names() []string {
-	var out []string
+// menu lists every command with what it does: built-in first, then one per skill (sorted).
+func (c *commands) menu() []suggestion {
+	var out []suggestion
 	for _, b := range builtinCommands {
-		out = append(out, "/"+b.name)
+		out = append(out, suggestion{"/" + b.name, b.help})
 	}
-	var skills []string
+	var skills []suggestion
 	for _, s := range c.skills {
 		if !isBuiltin(s.Name) {
-			skills = append(skills, "/"+s.Name)
+			skills = append(skills, suggestion{"/" + s.Name, "skill: " + truncate(firstLine(s.Description), 60)})
 		}
 	}
-	sort.Strings(skills)
+	sort.Slice(skills, func(i, j int) bool { return skills[i].Text < skills[j].Text })
 	return append(out, skills...)
 }
 
-// complete is the Tab completer: it completes the command word of a line that starts with "/".
-func (c *commands) complete(line string) []string {
+// complete gives the menu entries for what has been typed: only while the first word of a line
+// starting with "/" is being typed, and only the commands that start with it.
+func (c *commands) complete(line string) []suggestion {
 	if !strings.HasPrefix(line, "/") || strings.ContainsAny(line, " \t") {
 		return nil
 	}
-	var out []string
-	for _, n := range c.names() {
-		if strings.HasPrefix(n, line) {
-			out = append(out, n)
+	var out []suggestion
+	for _, s := range c.menu() {
+		if strings.HasPrefix(s.Text, line) {
+			out = append(out, s)
 		}
 	}
 	return out
@@ -90,7 +91,7 @@ func (c *commands) handle(name, args string) (task string, quit bool) {
 	case "exit":
 		return "", true
 	case "help":
-		fmt.Fprintln(c.out, "Commands (Tab completes them):")
+		fmt.Fprintln(c.out, "Commands (typing / shows them as a menu):")
 		for _, b := range builtinCommands {
 			fmt.Fprintf(c.out, "  /%-14s %s\n", b.name, b.help)
 		}
@@ -135,6 +136,6 @@ func (c *commands) handle(name, args string) (task string, quit bool) {
 			return fmt.Sprintf("Use the skill %q for this task (call load_skill first): %s", name, args), false
 		}
 	}
-	fmt.Fprintf(c.out, "Unknown command /%s. Type /help for the list (Tab completes).\n", name)
+	fmt.Fprintf(c.out, "Unknown command /%s. Type /help for the list.\n", name)
 	return "", false
 }

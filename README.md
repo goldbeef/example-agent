@@ -39,7 +39,7 @@ export LLM_API_KEY=sk-...   # never put the key in code or commit it
 ### Usage
 
 ```bash
-./bin/example-agent [-c | -r id | -l] [workspace dir, default: current dir]
+./bin/example-agent [-c | -r id | -l | -mcp] [workspace dir, default: current dir]
 ```
 
 | Argument | Effect |
@@ -47,6 +47,7 @@ export LLM_API_KEY=sk-...   # never put the key in code or commit it
 | `-c` | Resume the most recent session and show its last messages |
 | `-r id` | Resume a specific session |
 | `-l` | List saved sessions (id, last used, first message) and exit |
+| `-mcp` | Start the MCP servers in `.agent/mcp.json`, show their metadata and tools, and exit (no model call). See [MCP servers](#mcp-servers) |
 | workspace dir | The only directory the agent can access |
 
 Things to try:
@@ -240,6 +241,21 @@ File assistant started
 ```
 
 A server that fails to start is reported with the reason, and the agent starts without it. Each server's own log output goes to `.agent/mcp-<name>.log`.
+
+To see what the servers offer before using them, run `./bin/example-agent -mcp ~/my-project`. It starts them the same way (asking first), prints each server's name, version, protocol and capabilities, and every tool as the model will get it, then stops them. No model call:
+
+```
+prometheus: Prometheus MCP 3.2.0 · protocol 2025-11-25
+  command:       docker run -i --rm --network monitoring … ghcr.io/pab1it0/prometheus-mcp-server:latest
+  capabilities:  experimental, extensions, logging, prompts, resources, tools (only tools are used)
+  tools (6 of 6 offered to the model):
+    execute_query → mcp__prometheus__execute_query   server hints: read-only, idempotent, open-world · asks first
+        Execute a PromQL instant query against Prometheus
+        query string (required), time string|null
+    …
+```
+
+"server hints" are the tool's `annotations`, as the server describes itself; "asks first" / "auto-approved" is what this agent will do, from your `auto_approve`. Tools left out by your `tools` list show as "(not offered)". The exit status is 1 if a server failed to start.
 
 ### 3. Just ask
 

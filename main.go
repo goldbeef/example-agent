@@ -38,8 +38,9 @@ func main() {
 	resume := flag.Bool("c", false, "resume the most recent session")
 	resumeID := flag.String("r", "", "resume the session with this id (see -l)")
 	list := flag.Bool("l", false, "list saved sessions and exit")
+	mcpInfo := flag.Bool("mcp", false, "start the MCP servers in .agent/mcp.json, show their metadata and tools, and exit")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "usage: example-agent [-c | -r id | -l] [workspace dir, default: current dir]")
+		fmt.Fprintln(os.Stderr, "usage: example-agent [-c | -r id | -l | -mcp] [workspace dir, default: current dir]")
 		flag.PrintDefaults()
 	}
 	flag.Parse()
@@ -110,6 +111,11 @@ func main() {
 	taken := map[string]bool{}
 	for _, t := range tools {
 		taken[t.Def.Name] = true
+	}
+	if *mcpInfo {
+		code := runMCPInfo(root, taken, readLine)
+		con.Close() // os.Exit skips deferred calls
+		os.Exit(code)
 	}
 	mcpSet := startMCP(root, taken, readLine)
 	defer mcpSet.close()

@@ -572,13 +572,51 @@ The client asks for `2025-11-25` and accepts `2025-06-18`, `2025-03-26` and `202
 
 `.agent/mcp.json` starts programs. If the agent started them silently, opening someone else's repository would run whatever its `mcp.json` says, before you type anything. So the agent always asks before starting servers from the workspace config, showing the exact command lines. A per-user config (outside the workspace, trusted without asking) and remembering approvals are possible later additions.
 
+### Inspecting servers: `-mcp`
+
+**Problem.** The banner only says `prometheus (6 tools)`. To see what a server is (name, version, protocol), what it supports, and what each tool takes, one had to speak the protocol by hand. The client already has all of it after the handshake and `tools/list`; it just was not shown.
+
+**Design.** `example-agent -mcp [workspace]` starts the servers in `.agent/mcp.json` the same way a normal start does (same question first, same environment, same logs), prints what it learned, stops them and exits. No model call, no API key needed, no session or log entry.
+
+```
+prometheus: Prometheus MCP 3.2.0 · protocol 2025-11-25
+  command:       docker run -i --rm … ghcr.io/pab1it0/prometheus-mcp-server:latest
+  capabilities:  experimental, extensions, logging, prompts, resources, tools (only tools are used)
+  tools (6 of 6 offered to the model):
+    execute_query → mcp__prometheus__execute_query   server hints: read-only, idempotent, open-world · asks first
+        Execute a PromQL instant query against Prometheus
+        query string (required), time string|null
+    …
+```
+
+What is shown, per server:
+
+| Line | Source |
+| --- | --- |
+| name, version, protocol | `serverInfo` and `protocolVersion` from `initialize` |
+| capabilities | the keys of `capabilities`; only `tools` is used by this agent, which the line says |
+| instructions | `instructions` from `initialize`, if the server sends any (clipped) |
+| each tool | name, the agent-side name, `description`, parameters from `inputSchema` (required ones first), the hints in `annotations`, and whether the agent asks before running it |
+| tools not offered | tools left out by the `tools` allow-list are listed as such, so a typo in the list is easy to spot |
+| failures | the error, as at a normal start |
+
+Design choices:
+
+| Choice | Why |
+| --- | --- |
+| A flag that exits, not a command inside the conversation | It answers "what does this server offer?" before deciding to use it, costs nothing, and works in scripts. A `/mcp` command can reuse the same printer later |
+| Same start-up path as a normal run | What `-mcp` shows is exactly what the model will get: same filtering, same names, same confirmation rules |
+| Annotations shown as hints | They come from the server; the line says "asks first" or "auto-approved" from *our* config next to them, so the difference is visible |
+| Exit status 1 if any server failed | Usable in scripts and CI |
+
 ### Code layout
 
 | File | Content |
 | --- | --- |
 | `agent/mcp.go` | `MCPClient`: start the process, JSON-RPC over stdio, `initialize`, `ListTools`, `CallTool`, `Close` |
 | `agent/mcp_tools.go` | Config loading (`${VAR}` expansion), name cleaning, turning MCP tools into `Tool`s, result conversion |
-| `main.go` | Startup question, banner line, confirmation display for `mcp__*` tools, closing servers on exit |
+| `mcp_cli.go` | Startup question and parallel start (`launchMCP`), banner line, confirmation display for `mcp__*` tools, closing servers on exit |
+| `mcp_info.go` | `-mcp`: prints server metadata and tools |
 
 The eval runner does not start MCP servers: evals must not depend on external processes or the network.
 

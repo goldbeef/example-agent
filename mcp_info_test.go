@@ -1,0 +1,75 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"testing"
+
+	"example-agent/agent"
+)
+
+func TestParamSummary(t *testing.T) {
+	schema := map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"zeta":  map[string]any{"type": "integer"},
+			"query": map[string]any{"type": "string"},
+			"time":  map[string]any{"anyOf": []any{map[string]any{"type": "string"}, map[string]any{"type": "null"}}},
+			"mode":  map[string]any{"type": "string", "enum": []any{"fast", "slow"}},
+			"tags":  map[string]any{"type": "array", "items": map[string]any{"type": "string"}},
+			"limit": map[string]any{"type": []any{"integer", "null"}},
+			"x":     map[string]any{},
+		},
+		"required": []any{"query", "mode", "missing"},
+	}
+	want := "query string (required), mode one of fast/slow (required), limit integer|null, tags array of string, time string|null, x any, zeta integer"
+	if got := paramSummary(schema); got != want {
+		t.Errorf("got  %s\nwant %s", got, want)
+	}
+	if got := paramSummary(map[string]any{"type": "object"}); got != "(no parameters)" {
+		t.Errorf("no parameters: %s", got)
+	}
+}
+
+func TestPrintMCPServer(t *testing.T) {
+	yes, no := true, false
+	client := &agent.MCPClient{Name: "prom", ServerName: "Prometheus MCP", ServerVersion: "3.2.0", Protocol: "2025-06-18",
+		Capabilities: []string{"logging", "tools"}, Instructions: "Use   PromQL.\nBe brief."}
+	srv := mcpServer{
+		name:   "prom",
+		client: client,
+		config: agent.MCPServerConfig{Command: "docker", Args: []string{"run", "-i", "img"},
+			Tools: []string{"execute_query", "get_targets", "nope"}, AutoApprove: []string{"get_targets"}},
+		tools: []agent.MCPTool{
+			{Name: "execute_query", Description: "Execute a PromQL query\nMore details.",
+				InputSchema: map[string]any{"type": "object", "properties": map[string]any{"query": map[string]any{"type": "string"}}, "required": []any{"query"}},
+				Annotations: &agent.MCPToolAnnotations{ReadOnlyHint: &yes, DestructiveHint: &no}},
+			{Name: "get_targets", Description: "Get scrape targets", InputSchema: map[string]any{"type": "object"}},
+			{Name: "list_metrics", Description: "List metrics"},
+		},
+	}
+	var out strings.Builder
+	printMCPServer(&out, srv, map[string]bool{"read_file": true})
+	got := out.String()
+	for _, want := range []string{
+		"prom: Prometheus MCP 3.2.0 · protocol 2025-06-18\n",
+		"  command:       docker run -i img\n",
+		"  capabilities:  logging, tools (only tools are used)\n",
+		"  instructions:  Use PromQL. Be brief.\n",
+		"  tools (2 of 3 offered to the model):\n",
+		"    execute_query → mcp__prom__execute_query   server hints: read-only · asks first\n        Execute a PromQL query\n        query string (required)\n",
+		"    get_targets → mcp__prom__get_targets   auto-approved\n        Get scrape targets\n        (no parameters)\n",
+		"    list_metrics   (not offered)\n",
+		`  ⚠️  tool "nope" is listed in "tools" but the server has no such tool`,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output lacks %q\n--- output ---\n%s", want, got)
+		}
+	}
+
+	out.Reset()
+	printMCPServer(&out, mcpServer{name: "bad", config: agent.MCPServerConfig{Command: "nope"}, err: errors.New("exec: not found")}, nil)
+	if out.String() != "bad: failed: exec: not found\n  command:       nope\n" {
+		t.Errorf("failed server: %q", out.String())
+	}
+}

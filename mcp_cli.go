@@ -21,109 +21,119 @@ type mcpSetup struct {
 	close    func() // stops the servers and closes their log files
 }
 
-// startMCP reads .agent/mcp.json, asks the user before starting anything (the file is part of the
-// workspace, so it may come from someone else's repository), starts the servers in parallel and turns
-// their tools into agent tools. taken holds the names of the tools the agent already has.
-func startMCP(root string, taken map[string]bool, readLine func(prompt string) (string, error)) mcpSetup {
-	setup := mcpSetup{banner: "none (configure servers in " + agent.MCPConfigFile + ")", close: func() {}}
+// mcpServer is one configured server after the start attempt.
+type mcpServer struct {
+	name   string
+	config agent.MCPServerConfig
+	client *agent.MCPClient // nil if it did not start
+	tools  []agent.MCPTool
+	err    error
+}
+
+// launchMCP reads .agent/mcp.json, asks the user before starting anything (the file is part of the
+// workspace, so it may come from someone else's repository) and starts the servers in parallel.
+// status is "" when servers were started, otherwise why not. close stops them and closes their logs.
+// Both a normal start (startMCP) and -mcp (runMCPInfo) go through here, so they behave the same.
+func launchMCP(root string, readLine func(prompt string) (string, error)) (servers []mcpServer, status string, close func(), err error) {
+	close = func() {}
 	cfg, err := agent.LoadMCPConfig(filepath.Join(root, agent.MCPConfigFile))
 	if err != nil {
-		setup.banner = "not started"
-		setup.warnings = append(setup.warnings, err.Error())
-		return setup
+		return nil, "not started", close, err
 	}
 	names := cfg.Names()
 	if len(names) == 0 {
-		return setup
+		return nil, "none (configure servers in " + agent.MCPConfigFile + ")", close, nil
 	}
 
 	fmt.Printf("This workspace configures MCP servers (%s). Starting them runs:\n", agent.MCPConfigFile)
 	for _, n := range names {
-		s := cfg.Servers[n]
-		fmt.Printf("    %s: %s\n", n, strings.Join(append([]string{s.Command}, s.Args...), " "))
+		fmt.Printf("    %s: %s\n", n, commandLine(cfg.Servers[n]))
 	}
 	if ans, _ := readLine("  Start them? [y/N] "); !strings.EqualFold(ans, "y") {
-		setup.banner = "not started (declined)"
-		return setup
+		return nil, "not started (declined)", close, nil
 	}
 
-	type started struct {
-		client *agent.MCPClient
-		tools  []agent.MCPTool
-		log    *os.File
-		err    error
-	}
-	results := make([]started, len(names))
+	servers = make([]mcpServer, len(names))
+	logs := make([]*os.File, len(names))
 	var wg sync.WaitGroup
 	for i, n := range names {
+		servers[i] = mcpServer{name: n, config: cfg.Servers[n]}
 		wg.Add(1)
-		go func(i int, n string) {
+		go func(i int) {
 			defer wg.Done()
-			s := cfg.Servers[n]
-			env, err := agent.MCPEnv(s, os.LookupEnv, os.Environ())
+			srv := &servers[i]
+			env, err := agent.MCPEnv(srv.config, os.LookupEnv, os.Environ())
 			if err != nil {
-				results[i].err = err
+				srv.err = err
 				return
 			}
 			// The server's own log output goes to a file, not into the conversation.
-			logPath := filepath.Join(root, ".agent", "mcp-"+safeFileName(n)+".log")
-			logFile, err := os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+			logPath := filepath.Join(root, ".agent", "mcp-"+safeFileName(srv.name)+".log")
+			logs[i], err = os.OpenFile(logPath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
 			if err != nil {
-				results[i].err = err
+				srv.err = err
 				return
 			}
-			results[i].log = logFile
-			c, err := agent.StartMCP(context.Background(), n, root, s.Command, s.Args, env, logFile)
-			if err != nil {
-				results[i].err = err
-				return
+			srv.client, srv.err = agent.StartMCP(context.Background(), srv.name, root, srv.config.Command, srv.config.Args, env, logs[i])
+			if srv.err == nil {
+				srv.tools, srv.err = srv.client.ListTools(context.Background())
 			}
-			results[i].client = c
-			results[i].tools, results[i].err = c.ListTools(context.Background())
-		}(i, n)
+		}(i)
 	}
 	wg.Wait()
 
-	setup.info = map[string]agent.MCPToolInfo{}
+	close = func() {
+		var wg sync.WaitGroup
+		for _, srv := range servers {
+			if srv.client != nil {
+				wg.Add(1)
+				go func(c *agent.MCPClient) { defer wg.Done(); c.Close() }(srv.client)
+			}
+		}
+		wg.Wait()
+		for _, f := range logs {
+			if f != nil {
+				f.Close()
+			}
+		}
+	}
+	return servers, "", close, nil
+}
+
+// startMCP starts the configured servers and turns their tools into agent tools.
+// taken holds the names of the tools the agent already has.
+func startMCP(root string, taken map[string]bool, readLine func(prompt string) (string, error)) mcpSetup {
+	servers, status, close, err := launchMCP(root, readLine)
+	setup := mcpSetup{banner: status, close: close, info: map[string]agent.MCPToolInfo{}}
+	if err != nil {
+		setup.warnings = append(setup.warnings, err.Error())
+	}
+	if status != "" {
+		return setup
+	}
 	var parts []string
-	var clients []*agent.MCPClient
-	var logs []*os.File
-	for i, n := range names {
-		r := results[i]
-		if r.log != nil {
-			logs = append(logs, r.log)
-		}
-		if r.client != nil {
-			clients = append(clients, r.client)
-		}
-		if r.err != nil {
-			parts = append(parts, fmt.Sprintf("%s (failed)", n))
-			setup.warnings = append(setup.warnings, fmt.Sprintf("MCP server %s: %v", n, r.err))
+	for _, srv := range servers {
+		if srv.err != nil {
+			parts = append(parts, fmt.Sprintf("%s (failed)", srv.name))
+			setup.warnings = append(setup.warnings, fmt.Sprintf("MCP server %s: %v", srv.name, srv.err))
 			continue
 		}
-		tools, info, warnings := agent.MCPTools(r.client, cfg.Servers[n], r.tools, taken)
+		tools, info, warnings := agent.MCPTools(srv.client, srv.config, srv.tools, taken)
 		setup.tools = append(setup.tools, tools...)
 		for k, v := range info {
 			setup.info[k] = v
 		}
 		for _, w := range warnings {
-			setup.warnings = append(setup.warnings, fmt.Sprintf("MCP server %s: %s", n, w))
+			setup.warnings = append(setup.warnings, fmt.Sprintf("MCP server %s: %s", srv.name, w))
 		}
-		parts = append(parts, fmt.Sprintf("%s (%d tools)", n, len(tools)))
+		parts = append(parts, fmt.Sprintf("%s (%d tools)", srv.name, len(tools)))
 	}
 	setup.banner = strings.Join(parts, ", ")
-	setup.close = func() {
-		var wg sync.WaitGroup
-		for _, c := range clients {
-			wg.Add(1)
-			go func(c *agent.MCPClient) { defer wg.Done(); c.Close() }(c)
-		}
-		wg.Wait()
-		for _, f := range logs {
-			f.Close()
-		}
-	}
 	return setup
+}
+
+func commandLine(s agent.MCPServerConfig) string {
+	return strings.Join(append([]string{s.Command}, s.Args...), " ")
 }
 
 // confirmMCP shows exactly which MCP tool will run with which arguments.

@@ -83,17 +83,20 @@ func fakeMCPServer() {
 			if mode == "oldversion" {
 				p.ProtocolVersion = "1999-01-01"
 			}
-			caps := map[string]any{"tools": map[string]any{}}
+			caps := map[string]any{"tools": map[string]any{}, "resources": map[string]any{}}
 			if mode == "notools" {
 				caps = map[string]any{}
 			}
 			reply(msg.ID, map[string]any{"protocolVersion": p.ProtocolVersion, "capabilities": caps,
-				"serverInfo": map[string]any{"name": "fake", "version": "1.0"}})
+				"serverInfo": map[string]any{"name": "fake", "version": "1.0"}, "instructions": "Use echo to test."})
 		case "tools/list":
 			var p struct{ Cursor string }
 			json.Unmarshal(msg.Params, &p)
 			if p.Cursor == "" {
-				reply(msg.ID, map[string]any{"tools": []any{tool("echo"), tool("fail"), tool("multi")}, "nextCursor": "p2"})
+				echo := tool("echo")
+				echo["title"] = "Echo"
+				echo["annotations"] = map[string]any{"readOnlyHint": true, "destructiveHint": false}
+				reply(msg.ID, map[string]any{"tools": []any{echo, tool("fail"), tool("multi")}, "nextCursor": "p2"})
 			} else {
 				reply(msg.ID, map[string]any{"tools": []any{tool("slow"), tool("ping_me"), tool("crash"), tool("env"), tool("weird.name")}})
 			}
@@ -190,6 +193,14 @@ func TestMCPHandshakeAndList(t *testing.T) {
 	}
 	if got := strings.Join(names, ","); got != "echo,fail,multi,slow,ping_me,crash,env,weird.name" {
 		t.Errorf("tools across both pages = %s", got)
+	}
+	// Metadata kept for -mcp: capabilities, instructions, a tool's title and annotations.
+	if strings.Join(c.Capabilities, ",") != "resources,tools" || c.Instructions != "Use echo to test." {
+		t.Errorf("capabilities=%v instructions=%q", c.Capabilities, c.Instructions)
+	}
+	if a := tools[0].Annotations; tools[0].Title != "Echo" || a == nil || a.ReadOnlyHint == nil || !*a.ReadOnlyHint ||
+		a.DestructiveHint == nil || *a.DestructiveHint || a.IdempotentHint != nil {
+		t.Errorf("echo title=%q annotations=%+v", tools[0].Title, a)
 	}
 }
 

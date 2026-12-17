@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"os/exec"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -51,9 +52,20 @@ func (e *rpcError) Error() string { return fmt.Sprintf("%s (code %d)", e.Message
 
 // MCPTool is one tool as the server describes it.
 type MCPTool struct {
-	Name        string         `json:"name"`
-	Description string         `json:"description"`
-	InputSchema map[string]any `json:"inputSchema"`
+	Name        string              `json:"name"`
+	Title       string              `json:"title"`
+	Description string              `json:"description"`
+	InputSchema map[string]any      `json:"inputSchema"`
+	Annotations *MCPToolAnnotations `json:"annotations"`
+}
+
+// MCPToolAnnotations are hints the server gives about a tool. They come from the server, so the
+// agent shows them but does not rely on them (only the user's auto_approve skips confirmation).
+type MCPToolAnnotations struct {
+	ReadOnlyHint    *bool `json:"readOnlyHint"`
+	DestructiveHint *bool `json:"destructiveHint"`
+	IdempotentHint  *bool `json:"idempotentHint"`
+	OpenWorldHint   *bool `json:"openWorldHint"`
 }
 
 // MCPClient is a connection to one running MCP server.
@@ -61,7 +73,9 @@ type MCPClient struct {
 	Name          string // the server's name in mcp.json
 	ServerName    string // what the server calls itself (serverInfo.name)
 	ServerVersion string
-	Protocol      string // the protocol version agreed on
+	Protocol      string   // the protocol version agreed on
+	Capabilities  []string // what the server declared (tools, resources, prompts, …), sorted
+	Instructions  string   // optional usage notes the server sends in initialize
 
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
@@ -130,11 +144,10 @@ func (c *MCPClient) initialize(ctx context.Context) error {
 		return fmt.Errorf("initialize: %w", err)
 	}
 	var res struct {
-		ProtocolVersion string `json:"protocolVersion"`
-		Capabilities    struct {
-			Tools *json.RawMessage `json:"tools"`
-		} `json:"capabilities"`
-		ServerInfo struct{ Name, Version string } `json:"serverInfo"`
+		ProtocolVersion string                         `json:"protocolVersion"`
+		Capabilities    map[string]json.RawMessage     `json:"capabilities"`
+		ServerInfo      struct{ Name, Version string } `json:"serverInfo"`
+		Instructions    string                         `json:"instructions"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
 		return fmt.Errorf("initialize: bad result: %w", err)
@@ -142,10 +155,15 @@ func (c *MCPClient) initialize(ctx context.Context) error {
 	if !mcpVersions[res.ProtocolVersion] {
 		return fmt.Errorf("server wants protocol version %q, which this client does not support", res.ProtocolVersion)
 	}
-	if res.Capabilities.Tools == nil {
+	if _, ok := res.Capabilities["tools"]; !ok {
 		return errors.New("server offers no tools")
 	}
 	c.Protocol, c.ServerName, c.ServerVersion = res.ProtocolVersion, res.ServerInfo.Name, res.ServerInfo.Version
+	c.Instructions = res.Instructions
+	for k := range res.Capabilities {
+		c.Capabilities = append(c.Capabilities, k)
+	}
+	sort.Strings(c.Capabilities)
 	return c.notify("notifications/initialized", nil)
 }
 

@@ -298,8 +298,34 @@ The tools are named `mcp__<server>__<tool>`; the model picks them like any other
 - **Trust.** `mcp.json` starts programs, which is why the agent always asks first; check it before saying yes in someone else's repository. The servers don't receive `LLM_API_KEY` / `OPENAI_API_KEY` unless you put them in `env`.
 - **Ctrl+C** during an MCP call cancels just that call; the server is told to stop it.
 - **Changes** to `mcp.json`, or tools a server adds later, take effect on the next start.
-- A server that crashes is not restarted: its tools return an error until you restart the agent.
 - Evals never start MCP servers.
+
+### Skills and MCP servers together (example: MySQL)
+
+An MCP server and a skill do different jobs, and they work best together: **the server gives the agent a tool it can call, the skill tells the model how to use that tool well.** With MySQL:
+
+| | MCP server (`mysql` in `mcp.json`) | Skill (`.agent/skills/mysql/SKILL.md`) |
+| --- | --- | --- |
+| What it is | A separate program (`npx @benborla29/mcp-server-mysql`) connected to the database | A Markdown file |
+| What it adds | **Ability**: the tool `mcp__mysql__mysql_query`, which really runs SQL | **Know-how**: rules for writing SQL this server accepts, and for using the results carefully |
+| Who wrote it | A third-party package, used as is | You; edit it any time |
+| Configured in | `.agent/mcp.json`: command, env (host, user, password, `ALLOW_*`), `tools`, `auto_approve` | The skill's front matter (`name`, `description`) and body |
+| In the context | The tool definition is sent with **every** request | Only the one-line description, until the model calls `load_skill` |
+| At run time | A child process; restarted if it exits; log in `.agent/mcp-mysql.log` | Nothing runs; it is text |
+| Enforcement | **Hard**: what the server and the database user allow, plus your confirmation of each call | **Soft**: the model is asked to follow the rules, and usually does |
+| Works with | Any MCP client (Claude Code, Claude Desktop, …) | Agents that read this skill format |
+
+With only one of the two:
+
+- **Server, no skill**: the model can query, but writes `SHOW TABLES FROM shop` or `USE shop`, which this server's SQL parser rejects ("Parsing failed", "No database selected"), and then keeps trying variants. That is why the skill exists.
+- **Skill, no server**: the model knows what to write but has no tool to run it.
+
+What goes where:
+
+- **Limits belong in the server**: to keep the model from writing, set `ALLOW_INSERT_OPERATION`, `ALLOW_UPDATE_OPERATION` and `ALLOW_DELETE_OPERATION` to `"false"`, or connect as a read-only database user. The model cannot get around that, whatever it writes.
+- **Habits belong in the skill**: query `information_schema` instead of `SHOW`, one statement per call, `LIMIT` and aggregation, count the rows before an `UPDATE` / `DELETE`, pick the closest table name after a typo.
+
+Using it: start the agent and allow the MCP servers, then just ask ("which tables are in shop?"); the model loads the skill when the question is about MySQL. To make sure it does, use `/mysql <task>`. `/mcp` and `/skills` show that both are there. Each query is still confirmed unless `mysql_query` is in `auto_approve`.
 
 ## Project layout
 

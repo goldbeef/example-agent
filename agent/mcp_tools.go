@@ -26,6 +26,7 @@ type MCPServerConfig struct {
 	Env         map[string]string `json:"env"`
 	URL         string            `json:"url"`
 	Headers     map[string]string `json:"headers"`
+	OAuth       *MCPOAuthConfig   `json:"oauth"`        // optional, for a remote server: a pre-registered app
 	Tools       []string          `json:"tools"`        // optional: only offer these tools
 	AutoApprove []string          `json:"auto_approve"` // optional: tools that run without asking
 }
@@ -90,23 +91,30 @@ func (s MCPServerConfig) check() error {
 	return nil
 }
 
-// MCPRemote resolves a remote server's url and headers, with ${VAR} taken from getenv. A ${VAR} that
-// is not set is an error, as in MCPEnv. The url must be https, or plain http to this machine.
-func MCPRemote(s MCPServerConfig, getenv func(string) (string, bool)) (string, map[string]string, error) {
+// MCPRemote resolves a remote server's url, headers and oauth settings, with ${VAR} taken from getenv.
+// A ${VAR} that is not set is an error, as in MCPEnv. The url must be https, or plain http to this machine.
+func MCPRemote(s MCPServerConfig, getenv func(string) (string, bool)) (string, map[string]string, MCPOAuthConfig, error) {
+	var oc MCPOAuthConfig
 	url, err := expandVars(s.URL, getenv)
 	if err != nil {
-		return "", nil, fmt.Errorf("url: %w", err)
+		return "", nil, oc, fmt.Errorf("url: %w", err)
 	}
 	if err := checkMCPURL(url); err != nil {
-		return "", nil, err
+		return "", nil, oc, err
 	}
 	headers := map[string]string{}
 	for k, v := range s.Headers {
 		if headers[k], err = expandVars(v, getenv); err != nil {
-			return "", nil, fmt.Errorf("header %s: %w", k, err)
+			return "", nil, oc, fmt.Errorf("header %s: %w", k, err)
 		}
 	}
-	return url, headers, nil
+	if s.OAuth != nil {
+		oc = *s.OAuth
+		if oc.ClientSecret, err = expandVars(oc.ClientSecret, getenv); err != nil {
+			return "", nil, oc, fmt.Errorf("oauth client_secret: %w", err)
+		}
+	}
+	return url, headers, oc, nil
 }
 
 // expandVars replaces ${VAR} with its value from getenv; any VAR that is not set is an error.

@@ -265,7 +265,21 @@ Create `.agent/mcp.json` in the workspace. The format is the same as Claude Desk
 | `url` | The server's MCP endpoint, often ending in `/mcp`. Must be `https`; plain `http` only to `localhost` |
 | `headers` (optional) | Sent with every request, typically a token. `${VAR}` is taken from your environment, as in `env` |
 
-`tools` and `auto_approve` work the same. Servers that need an OAuth login (a browser sign-in) are not supported; use one that accepts a token. The old `"type": "sse"` transport is not supported either; most servers offer Streamable HTTP at `/mcp` as well. Redirects are not followed, so a token never goes to another host.
+`tools` and `auto_approve` work the same.
+
+**Servers that need a sign-in** (Linear, Notion, Sentry, …) need only the `url`. On first start the agent asks, opens the browser, and you sign in there:
+
+```
+  MCP server linear wants you to sign in at mcp.linear.app. Open the browser? [y/N] y
+  Opening the browser to sign in to linear. If it does not open, visit:
+    https://mcp.linear.app/authorize?…
+  Waiting for the sign-in (up to 5m0s)…
+  Signed in to linear
+```
+
+The token is kept outside the workspace (`~/Library/Application Support/example-agent/mcp-oauth.json` on macOS, `~/.config/example-agent/mcp-oauth.json` on Linux, readable only by you) and renewed automatically, so later starts don't ask. To sign out, delete the server's entry from that file. A server that doesn't allow automatic registration (GitHub, for example) needs an OAuth app you register yourself: add `"oauth": {"client_id": "…", "client_secret": "${SECRET}", "scopes": ["…"], "callback_port": 8765}`. If you set an `Authorization` header yourself, no sign-in is attempted.
+
+The old `"type": "sse"` transport is not supported either; most servers offer Streamable HTTP at `/mcp` as well. Redirects are not followed, so a token never goes to another host.
 
 ### 2. Start the agent
 
@@ -363,6 +377,7 @@ Using it: start the agent and allow the MCP servers, then just ask ("which table
 │   ├── skills.go       # Skills: list descriptions, load_skill on demand
 │   ├── mcp.go          # MCP client: JSON-RPC over stdio, handshake, tools/list, tools/call
 │   ├── mcp_http.go     # MCP over HTTP (Streamable HTTP): remote servers
+│   ├── mcp_oauth.go    # OAuth sign-in for remote MCP servers
 │   ├── mcp_tools.go    # mcp.json, MCP tools → agent tools
 │   ├── session.go      # Session persistence
 │   ├── context.go      # Context management: elide old tool outputs, summarize old turns
@@ -401,6 +416,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio and HTTP, tools), line editing at the prompt, slash commands with a menu while typing.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio and HTTP with OAuth, tools), line editing at the prompt, slash commands with a menu while typing.
 
 Ideas for later: running commands in a sandbox, more eval cases, MCP over HTTP, MCP resources and prompts.

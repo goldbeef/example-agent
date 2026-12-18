@@ -27,6 +27,8 @@ type mcpHTTP struct {
 	headers map[string]string // from mcp.json, ${VAR} already resolved
 	client  *http.Client
 
+	auth *oauthSession // set when the server may need an OAuth sign-in (no Authorization header configured)
+
 	mu      sync.Mutex
 	session string // Mcp-Session-Id, once the server assigned one
 
@@ -37,8 +39,9 @@ type mcpHTTP struct {
 var errSessionGone = errors.New("the server ended the session")
 
 // ConnectMCP connects to a remote server over Streamable HTTP and performs the handshake.
-// url and headers are already resolved (see MCPRemote).
-func ConnectMCP(ctx context.Context, name, url string, headers map[string]string) (*MCPClient, error) {
+// url, headers and oc are already resolved (see MCPRemote). With auth set and no Authorization
+// header configured, a server that answers 401 is signed in to with OAuth (asking the user first).
+func ConnectMCP(ctx context.Context, name, url string, headers map[string]string, auth *MCPOAuth, oc MCPOAuthConfig) (*MCPClient, error) {
 	if err := checkMCPURL(url); err != nil {
 		return nil, err
 	}
@@ -56,13 +59,44 @@ func ConnectMCP(ctx context.Context, name, url string, headers map[string]string
 		exited: make(chan struct{}), readerEnd: make(chan struct{}), // never closed: no process
 		pending: map[int64]chan rpcMessage{},
 	}
-	ctx, cancel := context.WithTimeout(ctx, mcpStartTimeout)
-	defer cancel()
-	if err := c.initialize(ctx); err != nil {
+	if auth != nil && !hasAuthorization(headers) {
+		h.auth = newOAuthSession(auth, name, url, oc)
+	}
+	err := c.initializeWithin(ctx)
+	var si *errSignIn
+	if errors.As(err, &si) && h.auth != nil {
+		// The sign-in waits for the user, so it is not bound by the handshake's timeout.
+		if err = h.auth.signIn(ctx, si.wwwAuth); err == nil {
+			err = c.initializeWithin(ctx)
+		}
+		if err != nil {
+			err = fmt.Errorf("sign-in: %w", err)
+		}
+	}
+	if err != nil {
 		c.Close()
 		return nil, err
 	}
 	return c, nil
+}
+
+func (c *MCPClient) initializeWithin(ctx context.Context) error {
+	ctx, cancel := context.WithTimeout(ctx, mcpStartTimeout)
+	defer cancel()
+	return c.initialize(ctx)
+}
+
+// AuthStatus says how the client authenticates, for -mcp: "" for none (or stdio).
+func (c *MCPClient) AuthStatus() string {
+	switch {
+	case c.http == nil:
+		return ""
+	case c.http.auth != nil:
+		return c.http.auth.status()
+	case hasAuthorization(c.http.headers):
+		return "Authorization header from " + MCPConfigFile
+	}
+	return ""
 }
 
 // checkMCPURL allows https, and plain http only to this machine.
@@ -91,6 +125,13 @@ func checkMCPURL(raw string) error {
 // one is started and the request is sent once more: the server did not accept it the first time.
 func (c *MCPClient) httpCall(ctx context.Context, method string, params any) (json.RawMessage, error) {
 	res, err := c.httpRoundTrip(ctx, method, params)
+	var si *errSignIn
+	if errors.As(err, &si) && c.http.auth != nil && c.http.auth.refresh(ctx) == nil {
+		res, err = c.httpRoundTrip(ctx, method, params) // the token had expired; it is renewed now
+	}
+	if errors.As(err, &si) && method != "initialize" {
+		return nil, fmt.Errorf("MCP server %s no longer accepts the sign-in, and it could not be renewed; restart the agent to sign in again", c.Name)
+	}
 	if errors.Is(err, errSessionGone) && method != "initialize" {
 		if err := c.newSession(ctx); err != nil {
 			return nil, fmt.Errorf("MCP server %s ended the session, and a new one could not be started: %w", c.Name, err)
@@ -211,8 +252,12 @@ func (c *MCPClient) httpStatus(resp *http.Response, method string) error {
 		c.http.session = ""
 		c.http.mu.Unlock()
 		return errSessionGone
+	case resp.StatusCode == http.StatusUnauthorized && c.http.auth != nil:
+		return &errSignIn{wwwAuth: resp.Header.Get("WWW-Authenticate")}
+	case (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) && hasAuthorization(c.http.headers):
+		return fmt.Errorf("MCP server %s refused %s (%s): the Authorization header in %s was not accepted; check the token, or remove the header to sign in with OAuth instead", c.Name, method, resp.Status, MCPConfigFile)
 	case resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden:
-		return fmt.Errorf("MCP server %s refused %s (%s). This client does not do OAuth; if the server accepts a token, put it in \"headers\" in %s", c.Name, method, resp.Status, MCPConfigFile)
+		return fmt.Errorf("MCP server %s refused %s (%s). If the server accepts a token, put it in \"headers\" in %s", c.Name, method, resp.Status, MCPConfigFile)
 	case resp.StatusCode >= 300 && resp.StatusCode < 400:
 		return fmt.Errorf("MCP server %s redirects to %s (%s); redirects are not followed, put that URL in %s", c.Name, resp.Header.Get("Location"), resp.Status, MCPConfigFile)
 	}
@@ -319,6 +364,11 @@ func (h *mcpHTTP) post(ctx context.Context, msg rpcMessage, protocol string) (*h
 		return nil, err
 	}
 	h.setHeaders(req, protocol)
+	if h.auth != nil {
+		if tok := h.auth.token(ctx); tok != "" {
+			req.Header.Set("Authorization", "Bearer "+tok)
+		}
+	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	return h.client.Do(req)

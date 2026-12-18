@@ -141,7 +141,7 @@ func connectFake(t *testing.T, f *httpFake, headers map[string]string) (*MCPClie
 	t.Helper()
 	srv := httptest.NewServer(f)
 	t.Cleanup(srv.Close)
-	c, err := ConnectMCP(context.Background(), "remote", srv.URL+"/mcp", headers)
+	c, err := ConnectMCP(context.Background(), "remote", srv.URL+"/mcp", headers, nil, MCPOAuthConfig{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -226,7 +226,7 @@ func TestMCPHTTPErrors(t *testing.T) {
 		location string
 		want     string
 	}{
-		{http.StatusUnauthorized, "", "does not do OAuth"},
+		{http.StatusUnauthorized, "", "put it in \"headers\""},
 		{http.StatusFound, "https://elsewhere.example/mcp", "redirects to https://elsewhere.example/mcp"},
 		{http.StatusInternalServerError, "", "500 Internal Server Error: nope"},
 	} {
@@ -239,7 +239,7 @@ func TestMCPHTTPErrors(t *testing.T) {
 		}
 	}
 	// A connection that fails outright.
-	if _, err := ConnectMCP(context.Background(), "x", "http://127.0.0.1:1/mcp", nil); err == nil {
+	if _, err := ConnectMCP(context.Background(), "x", "http://127.0.0.1:1/mcp", nil, nil, MCPOAuthConfig{}); err == nil {
 		t.Error("connecting to a closed port must fail")
 	}
 	f.mu.Lock()
@@ -247,7 +247,7 @@ func TestMCPHTTPErrors(t *testing.T) {
 	f.mu.Unlock()
 	srv := httptest.NewServer(f)
 	defer srv.Close()
-	if _, err := ConnectMCP(context.Background(), "x", srv.URL, nil); err == nil || !strings.Contains(err.Error(), "OAuth") {
+	if _, err := ConnectMCP(context.Background(), "x", srv.URL, map[string]string{"Authorization": "Bearer bad"}, nil, MCPOAuthConfig{}); err == nil || !strings.Contains(err.Error(), "was not accepted") {
 		t.Errorf("401 at connect: %v", err)
 	}
 }
@@ -292,15 +292,15 @@ func TestMCPRemote(t *testing.T) {
 	env := map[string]string{"TOKEN": "secret", "HOST": "mcp.example.com"}
 	getenv := func(k string) (string, bool) { v, ok := env[k]; return v, ok }
 	s := MCPServerConfig{URL: "https://${HOST}/mcp", Headers: map[string]string{"Authorization": "Bearer ${TOKEN}"}}
-	url, headers, err := MCPRemote(s, getenv)
+	url, headers, _, err := MCPRemote(s, getenv)
 	if err != nil || url != "https://mcp.example.com/mcp" || headers["Authorization"] != "Bearer secret" {
 		t.Errorf("got %q %v %v", url, headers, err)
 	}
 	s.Headers["X-Key"] = "${MISSING}"
-	if _, _, err := MCPRemote(s, getenv); err == nil || !strings.Contains(err.Error(), "header X-Key: MISSING is not set") {
+	if _, _, _, err := MCPRemote(s, getenv); err == nil || !strings.Contains(err.Error(), "header X-Key: MISSING is not set") {
 		t.Errorf("missing variable: %v", err)
 	}
-	if _, _, err := MCPRemote(MCPServerConfig{URL: "http://mcp.example.com/mcp"}, getenv); err == nil {
+	if _, _, _, err := MCPRemote(MCPServerConfig{URL: "http://mcp.example.com/mcp"}, getenv); err == nil {
 		t.Error("plain http to a remote host must be refused")
 	}
 }

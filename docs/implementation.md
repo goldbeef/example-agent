@@ -769,6 +769,46 @@ A server that does not answer, or answers with an HTTP error, fails that call wi
 
 **Testing.** Unit tests run against an `httptest` server that speaks Streamable HTTP: JSON and SSE answers, a `ping` inside the stream, sessions (`Mcp-Session-Id`, `DELETE` on close, a `404` that forces a new session), `401`, redirects, refused plain `http` to a remote host, headers with `${VAR}`, and Ctrl+C during a call. The real check uses the reference server `@modelcontextprotocol/server-everything` started in its Streamable HTTP mode, through the CLI and a model.
 
+### Signing in to remote servers (OAuth)
+
+**Problem.** Many hosted MCP servers (Linear, Notion, Sentry, Atlassian, …) don't take a static token: the user signs in with a browser, and the client gets a token on the user's behalf. Without that, the agent only gets `401 Unauthorized` from them.
+
+**The flow** (MCP authorization spec, 2025-06-18 and 2025-11-25; OAuth 2.1 with PKCE):
+
+1. A request without a token gets `401`, usually with `WWW-Authenticate: Bearer resource_metadata="…"`.
+2. **Protected resource metadata** (RFC 9728): from that URL, or else from `/.well-known/oauth-protected-resource/<path>` and then `/.well-known/oauth-protected-resource` on the server's host. It names the authorization server(s) and the scopes.
+3. **Authorization server metadata** (RFC 8414, or OpenID Connect discovery): the authorization, token and registration endpoints, and the PKCE methods it supports. If the server has no resource metadata (servers written for the 2025-03-26 spec), the server's own origin is tried as the authorization server.
+4. **Client registration.** The agent has no web site, so it cannot use a client ID metadata document. It uses **dynamic client registration** (RFC 7591): a public client (no secret) named `example-agent` with a loopback redirect URI. A server that doesn't allow registration (GitHub, for example) needs an OAuth app you register yourself; put its `client_id` (and `client_secret`, if it has one) in `oauth` in `mcp.json`.
+5. **Sign-in.** The agent asks first (`MCP server linear wants you to sign in at mcp.linear.app. Open the browser? [y/N]`), then opens the browser at the authorization endpoint with PKCE (`S256`), a random `state`, the scopes, and `resource` (RFC 8707: the token is only for this server). The URL is printed too, for when no browser can be opened (over SSH, for example).
+6. **Callback.** A one-time HTTP listener on `127.0.0.1` (random port; fixed with `oauth.callback_port` for apps that need an exact redirect URI) receives the code, checks `state`, shows "Signed in, you can close this tab", and stops. It gives up after 5 minutes.
+7. **Token.** The code is exchanged for an access token (and usually a refresh token) at the token endpoint, with the PKCE verifier and `resource`.
+8. Every request now carries `Authorization: Bearer …`. Shortly before the token expires, or when a request gets `401`, the agent uses the refresh token once and repeats the request.
+
+**Configuration.** Nothing, for servers with dynamic registration:
+
+```json
+"linear": { "type": "http", "url": "https://mcp.linear.app/mcp" }
+```
+
+Optional `oauth` for a pre-registered app: `{"client_id": "…", "client_secret": "${GITHUB_OAUTH_SECRET}", "scopes": ["repo"], "callback_port": 8765}`. If `headers` set `Authorization` themselves, OAuth is not used: your header wins.
+
+**Where tokens are kept.** In the user's config directory, not in the workspace: `~/Library/Application Support/example-agent/mcp-oauth.json` on macOS, `~/.config/example-agent/mcp-oauth.json` on Linux. The file is `0600` in a `0700` directory and written atomically. Entries are keyed by the server URL, and hold the client registration, the token endpoint, the access and refresh tokens and the expiry. Next start, a stored token is used without asking; signing in again is only needed when the refresh token stops working. To sign out, delete the server's entry (or the file). `-mcp` shows whether a server is signed in, never the token.
+
+**Security.**
+
+| Risk | Decision |
+| --- | --- |
+| A stolen authorization code | PKCE `S256` is required; an authorization server that doesn't announce it is refused, as the spec says |
+| Cross-site request forgery on the callback | A random `state`, checked; the listener only accepts one request on `/callback`, only on `127.0.0.1`, and stops after it |
+| A token used by another server ("confused deputy") | `resource` binds the token to this server; the token is only ever sent to the server's URL; redirects are not followed |
+| A metadata document pointing elsewhere | The resource metadata's `resource` must be the server's URL or a parent of it on the same host; the authorization server's `issuer` must match where its metadata came from; every endpoint must be `https` (or `http` to `localhost`) |
+| Tokens in the workspace or the conversation | Stored outside the workspace, `0600`; never logged, printed or sent to the model |
+| Being sent to a sign-in page you didn't expect | The question names the sign-in host before opening the browser; declining leaves the server out, like a failed start |
+
+**Left out.** Client ID metadata documents (need a URL we host); `private_key_jwt` and other client authentication beyond a secret; step-up authorization (`403 insufficient_scope`); signing in again **during** a task: if the refresh token stops working mid-run, the call fails with a message to restart the agent, which then asks to sign in. Several servers that need a sign-in at startup are signed in one after another, so their questions don't mix. The OS keychain would be a better place for tokens than a file; a file keeps the code portable.
+
+**Testing.** Unit tests run the whole flow against `httptest` servers playing the MCP server, the authorization server and the browser: discovery from `WWW-Authenticate` and from well-known URLs, registration, PKCE and `state`, the token exchange, a stored token reused without a browser, refresh before expiry and after a `401`, a pre-registered client, and the refusals (no `S256`, wrong `state`, a `resource` for another host, a plain-http endpoint, a declined sign-in). A real sign-in needs a person at the browser. What was run (2026-12-18): `-mcp` against the hosted servers of Linear, Notion and Sentry, declining at the question. For all three the agent got the `401`, found the resource and authorization server metadata, checked `issuer`, `S256` and the endpoints, and asked to sign in at the right host; nothing was registered and no browser opened. The rest of the flow (registration, browser, callback, token, refresh, storage) is covered by the unit tests.
+
 ### Inspecting servers: `-mcp`
 
 **Problem.** The banner only says `prometheus (6 tools)`. To see what a server is (name, version, protocol), what it supports, and what each tool takes, one had to speak the protocol by hand. The client already has all of it after the handshake and `tools/list`; it just was not shown.
@@ -812,6 +852,7 @@ Design choices:
 | --- | --- |
 | `agent/mcp.go` | `MCPClient`: start the process, JSON-RPC over stdio, `initialize`, `ListTools`, `CallTool`, `Close` |
 | `agent/mcp_http.go` | The Streamable HTTP transport: `ConnectMCP`, POST with JSON or SSE answers, sessions, URL check |
+| `agent/mcp_oauth.go` | OAuth sign-in: discovery, registration, PKCE, loopback callback, token refresh, `OAuthStore` |
 | `agent/mcp_tools.go` | Config loading (`${VAR}` expansion), name cleaning, turning MCP tools into `Tool`s, result conversion |
 | `mcp_cli.go` | Startup question and parallel start (`launchMCP`), banner line, confirmation display for `mcp__*` tools, closing servers on exit |
 | `mcp_info.go` | `-mcp`: prints server metadata and tools |
@@ -1071,7 +1112,7 @@ Two holes were listed under known limitations. Both let something the user never
 
 ## Known limitations
 
-- MCP: local servers over stdio and remote ones over Streamable HTTP (no OAuth: static tokens in `headers` only; not the old HTTP+SSE transport); only tools, and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup. A server that exits is restarted on the next call, at most 3 times in 10 minutes; the call during which it exited is not retried.
+- MCP: local servers over stdio and remote ones over Streamable HTTP (with OAuth sign-in, or a token in `headers`; not the old HTTP+SSE transport); signing in again during a task is not supported (restart the agent); only tools, and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup. A server that exits is restarted on the next call, at most 3 times in 10 minutes; the call during which it exited is not retried.
 - Only the 50 most recently used sessions are kept.
 - Session files contain file contents the agent read; don't commit them (`.agent/` is in `.gitignore`).
 - Token counts are estimates, so compaction may trigger a little early or late. Ollama's default context is 4096 tokens and silently cuts off anything beyond it: start it with a larger `OLLAMA_CONTEXT_LENGTH` and set `LLM_CONTEXT_TOKENS` to match.

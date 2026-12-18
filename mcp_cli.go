@@ -6,7 +6,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 	"sync"
@@ -58,6 +60,7 @@ func launchMCP(root string, readLine func(prompt string) (string, error)) (serve
 		return nil, "not started (declined)", close, nil
 	}
 
+	oauth := newOAuth(readLine)
 	servers = make([]mcpServer, len(names))
 	logs := make([]*os.File, len(names))
 	var wg sync.WaitGroup
@@ -68,13 +71,13 @@ func launchMCP(root string, readLine func(prompt string) (string, error)) (serve
 			defer wg.Done()
 			srv := &servers[i]
 			if srv.config.Remote() {
-				url, headers, err := agent.MCPRemote(srv.config, os.LookupEnv)
+				url, headers, oc, err := agent.MCPRemote(srv.config, os.LookupEnv)
 				if err != nil {
 					srv.err = err
 					return
 				}
 				// No process, so nothing to restart: the client renews an expired session itself.
-				if srv.client, srv.err = agent.ConnectMCP(context.Background(), srv.name, url, headers); srv.err != nil {
+				if srv.client, srv.err = agent.ConnectMCP(context.Background(), srv.name, url, headers, oauth, oc); srv.err != nil {
 					return
 				}
 				srv.server = agent.NewMCPServer(srv.client, func(context.Context) (*agent.MCPClient, error) {
@@ -161,6 +164,45 @@ func startMCP(root string, taken map[string]bool, readLine func(prompt string) (
 	}
 	setup.banner = strings.Join(parts, ", ")
 	return setup
+}
+
+// newOAuth sets up OAuth sign-in for remote servers: tokens in the user's config directory, the
+// user asked before a browser opens. Sign-ins run one at a time, so questions don't mix.
+func newOAuth(readLine func(prompt string) (string, error)) *agent.MCPOAuth {
+	o := &agent.MCPOAuth{
+		Approve: func(server, host string) bool {
+			ans, _ := readLine(fmt.Sprintf("  MCP server %s wants you to sign in at %s. Open the browser? [y/N] ", server, host))
+			return strings.EqualFold(strings.TrimSpace(ans), "y")
+		},
+		Open:   openBrowser,
+		Notify: func(msg string) { fmt.Println("  " + msg) },
+	}
+	if path, err := agent.DefaultOAuthStorePath(); err == nil {
+		o.Store = &agent.OAuthStore{Path: path}
+	} // without a config directory, sign-ins still work but are not remembered
+	return o
+}
+
+// openBrowser opens an http(s) URL with the system's browser. The URL is passed as one argument, never
+// through a shell.
+func openBrowser(u string) error {
+	if !strings.HasPrefix(u, "https://") && !strings.HasPrefix(u, "http://") {
+		return fmt.Errorf("not a web URL: %s", u)
+	}
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.Command("open", u)
+	case "windows":
+		cmd = exec.Command("rundll32", "url.dll,FileProtocolHandler", u)
+	default:
+		cmd = exec.Command("xdg-open", u)
+	}
+	if err := cmd.Start(); err != nil {
+		return err
+	}
+	go cmd.Wait()
+	return nil
 }
 
 // printRestart tells the user that a server is being started again (it runs during a task).

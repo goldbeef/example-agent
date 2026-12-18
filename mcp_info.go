@@ -54,6 +54,9 @@ func printMCPServer(w io.Writer, srv mcpServer, taken map[string]bool) {
 		fmt.Fprintf(w, "  status:        %s\n", status)
 	}
 	fmt.Fprintf(w, "  %-14s %s\n", whereLabel(srv.config), commandLine(srv.config))
+	if auth := c.AuthStatus(); auth != "" {
+		fmt.Fprintf(w, "  auth:          %s\n", auth)
+	}
 	caps := strings.Join(c.Capabilities, ", ")
 	if len(c.Capabilities) > 1 {
 		caps += " (only tools are used)"

@@ -298,7 +298,7 @@ The tools are named `mcp__<server>__<tool>`; the model picks them like any other
 - **Trust.** `mcp.json` starts programs, which is why the agent always asks first; check it before saying yes in someone else's repository. The servers don't receive `LLM_API_KEY` / `OPENAI_API_KEY` unless you put them in `env`.
 - **Ctrl+C** during an MCP call cancels just that call; the server is told to stop it.
 - **Changes** to `mcp.json`, or tools a server adds later, take effect on the next start.
-- Evals never start MCP servers.
+- Evals never start MCP servers; cases use scripted fakes instead (see [Evals](#evals)).
 
 ### Skills and MCP servers together (example: MySQL)
 
@@ -360,7 +360,7 @@ go test ./...
 
 ## Evals
 
-Run the agent on a fixed set of tasks against the real model and grade the results automatically (files on disk, `go test`, the answer, which tools were used). It costs real tokens: about 110k for one run of all 14 cases on gpt-5.1.
+Run the agent on a fixed set of tasks against the real model and grade the results automatically (files on disk, `go test`, the answer, which tools were used). It costs real tokens: about 150k for one run of all 21 cases on gpt-5.1.
 
 ```bash
 go run ./cmd/eval              # every case once
@@ -368,7 +368,7 @@ go run ./cmd/eval -n 3         # 3 runs per case, reports the pass rate
 go run ./cmd/eval -run edit -v # only cases whose name contains "edit", with tool calls and answers
 ```
 
-Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writes are approved automatically, commands only from a small allow-list. Add a case whenever you hit a real failure.
+Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writes are approved automatically, commands only from a small allow-list. Cases that need MCP tools use scripted fake servers (fixed answers, no process), and a prompt like `/changelog …` is rewritten as the CLI does. Add a case whenever you hit a real failure.
 
 ## Docs
 

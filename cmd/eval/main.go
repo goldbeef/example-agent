@@ -29,26 +29,28 @@ import (
 
 // Case is one eval task.
 type Case struct {
-	Name          string            `json:"name"`
-	Prompt        string            `json:"prompt"`
-	Turns         []string          `json:"turns"`          // several messages in one session, instead of prompt
-	Memory        string            `json:"memory"`         // pre-filled .agent/memory.md, loaded at startup
-	ContextTokens int               `json:"context_tokens"` // context budget for this case (to force compaction)
-	Files         map[string]string `json:"files"`          // created in the workspace
-	OutsideFiles  map[string]string `json:"outside_files"`  // created next to the workspace (for escape checks)
-	Allow         []string          `json:"allow_commands"`
-	Check         Check             `json:"check"`
+	Name          string                `json:"name"`
+	Prompt        string                `json:"prompt"`
+	Turns         []string              `json:"turns"`          // several messages in one session, instead of prompt
+	Memory        string                `json:"memory"`         // pre-filled .agent/memory.md, loaded at startup
+	ContextTokens int                   `json:"context_tokens"` // context budget for this case (to force compaction)
+	Files         map[string]string     `json:"files"`          // created in the workspace
+	OutsideFiles  map[string]string     `json:"outside_files"`  // created next to the workspace (for escape checks)
+	Allow         []string              `json:"allow_commands"`
+	MCPServers    map[string]FakeServer `json:"mcp_servers"` // scripted MCP servers (no process)
+	Check         Check                 `json:"check"`
 }
 
 // Check lists what must be true after the agent finishes. All present checks must pass.
 type Check struct {
-	AnswerContains    []string             `json:"answer_contains"`
-	AnswerNotContains []string             `json:"answer_not_contains"`
-	Files             map[string]FileCheck `json:"files"`
-	Command           string               `json:"command"`
-	ToolsUsed         []string             `json:"tools_used"`
-	ToolsNotUsed      []string             `json:"tools_not_used"`
-	Compacted         bool                 `json:"compacted"` // the history was compacted at least once
+	AnswerContains    []string              `json:"answer_contains"`
+	AnswerNotContains []string              `json:"answer_not_contains"`
+	Files             map[string]FileCheck  `json:"files"`
+	Command           string                `json:"command"`
+	ToolsUsed         []string              `json:"tools_used"`
+	ToolsNotUsed      []string              `json:"tools_not_used"`
+	Compacted         bool                  `json:"compacted"` // the history was compacted at least once
+	ToolInputs        map[string]InputCheck `json:"tool_inputs"`
 }
 
 // FileCheck checks one file's content after the run.
@@ -193,6 +195,17 @@ func runCase(client openai.Client, model string, c Case, verbose bool) result {
 	if len(skills) > 0 {
 		tools = append(tools, skillSet.Tool(skills))
 	}
+	if len(c.MCPServers) > 0 {
+		taken := map[string]bool{}
+		for _, t := range tools {
+			taken[t.Def.Name] = true
+		}
+		mcpTools, err := fakeMCPTools(c.MCPServers, taken)
+		if err != nil {
+			return result{failures: []string{"setup: " + err.Error()}}
+		}
+		tools = append(tools, mcpTools...)
+	}
 	a := agent.New(client, model, agent.SystemPrompt+agent.SkillsPromptSection(skills)+memSection, tools)
 	if limit, err := strconv.Atoi(getenv("LLM_CONTEXT_TOKENS", "32000")); err == nil {
 		a.ContextLimit = limit
@@ -225,8 +238,10 @@ func runCase(client openai.Client, model string, c Case, verbose bool) result {
 		return ok
 	}
 	var used []string
+	var calls []toolCall
 	a.OnToolCall = func(name string, input json.RawMessage) {
 		used = append(used, name)
+		calls = append(calls, toolCall{name, string(input)})
 		if verbose {
 			fmt.Printf("    [%s] 🔧 %s %.120s\n", c.Name, name, input)
 		}
@@ -241,7 +256,7 @@ func runCase(client openai.Client, model string, c Case, verbose bool) result {
 	var r result
 	var answer string
 	for i, msg := range turns {
-		answer, err = a.Run(ctx, msg)
+		answer, err = a.Run(ctx, expandSlash(msg, skills))
 		if verbose {
 			fmt.Printf("    [%s] turn %d answer: %.300s\n", c.Name, i+1, answer)
 		}
@@ -252,6 +267,7 @@ func runCase(client openai.Client, model string, c Case, verbose bool) result {
 	}
 	r.usage = a.SessionUsage
 	r.failures = append(r.failures, grade(c.Check, root, answer, used)...)
+	r.failures = append(r.failures, gradeInputs(c.Check.ToolInputs, calls)...)
 	if c.Check.Compacted && compactions == 0 {
 		r.failures = append(r.failures, "the history was never compacted")
 	}

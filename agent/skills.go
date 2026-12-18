@@ -127,6 +127,11 @@ func parseSkill(text string) (map[string]string, string) {
 	return map[string]string{}, strings.TrimSpace(text) // no closing ---: not front matter
 }
 
+// SkillTaskPrompt is the message sent to the model for "/<skill> <task>" at the prompt (and in evals).
+func SkillTaskPrompt(skill, task string) string {
+	return fmt.Sprintf("Use the skill %q for this task (call load_skill first): %s", skill, task)
+}
+
 // SkillsPromptSection lists the skills for the system prompt; empty if there are none.
 func SkillsPromptSection(skills []Skill) string {
 	if len(skills) == 0 {

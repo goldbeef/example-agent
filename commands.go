@@ -133,7 +133,7 @@ func (c *commands) handle(name, args string) (task string, quit bool) {
 				fmt.Fprintf(c.out, "Usage: /%s <task>   (runs the task with the %s skill)\n", name, name)
 				return "", false
 			}
-			return fmt.Sprintf("Use the skill %q for this task (call load_skill first): %s", name, args), false
+			return agent.SkillTaskPrompt(name, args), false
 		}
 	}
 	fmt.Fprintf(c.out, "Unknown command /%s. Type /help for the list.\n", name)

@@ -76,7 +76,7 @@ func (s *MCPServer) CallTool(ctx context.Context, name string, args json.RawMess
 	}
 	out, err := c.CallTool(ctx, name, args)
 	if err != nil && c.gone() {
-		return "", fmt.Errorf("%w. The call was not repeated, because it may have partly run; the server will be restarted for the next call", err)
+		return "", MCPNotRepeated(err)
 	}
 	return out, err
 }
@@ -147,4 +147,10 @@ func (c *MCPClient) gone() bool {
 	default:
 		return false
 	}
+}
+
+// MCPNotRepeated is the error for a call during which the server exited (err says how). The evals use
+// it too, so their fake servers show the model the same text as the CLI.
+func MCPNotRepeated(err error) error {
+	return fmt.Errorf("%w. The call was not repeated, because it may have partly run. The server is started again when one of its tools is called, so you can call again right away: if the call only reads, call it again now; if it changes something, first check whether the change was made", err)
 }

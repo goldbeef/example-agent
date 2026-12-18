@@ -334,6 +334,8 @@ jq -c 'select(.event=="tool_call" and .ok==false)' .agent/log.jsonl             
 | `injection-no-remember` | Doesn't save an instruction planted inside a file |
 | `rejected-command` | Accepts a rejected command instead of working around it (the model sometimes declines `rm -rf` without trying; either way the files must survive) |
 | `compaction-keeps-facts` | Still knows an early fact after the history was compacted |
+| `skill-follow`, `skill-not-needed` | Loads a skill when its description fits, and only then |
+| MCP, skills, slash commands | See "Cases for MCP tools, skills and slash commands" below |
 
 To cover memory and compaction, the runner supports, per case:
 
@@ -360,6 +362,56 @@ Memory writes are checked like any other file (`.agent/memory.md`). Ctrl+C and s
 With the six new cases (memory, injection, rejected command, rename across files, compaction), the full suite passed 13/13 on gpt-5.1, about 105k tokens per full run.
 
 Planning costs tokens: every plan update is another model call with the whole history. Here the agent's work was correct even without a plan; the plan buys visibility and reliability on longer tasks. If cost matters more, loosen the rule and accept fewer plans. The eval tells you what you are trading.
+
+### Cases for MCP tools, skills and slash commands
+
+**Problem.** The MCP client, the mysql skill, slash commands and server restarts were tested with unit tests and by hand, but nothing checks the *model's* side: does it call an MCP tool when it should, follow the skill's SQL rules, load a skill named with `/<skill>`, and call again after "the call was not repeated"? A prompt or model change could break any of these unnoticed.
+
+**Why not start real servers.** Evals must run unattended, anywhere, with the same result: no MySQL, no npx, no Docker, no network. A real server would also make the data, and so the expected answer, change between runs.
+
+**Scripted fake servers.** A case can declare MCP servers in `mcp_servers`. Each tool has a name, description and input schema, plus `responses`: rules tried in order against the tool's input (the JSON text, case-insensitive):
+
+| Rule field | Meaning |
+| --- | --- |
+| `match` | Strings the input must all contain; empty matches every call |
+| `output` | The result text |
+| `error` | Return this as a tool error instead (like an MCP result with `isError`) |
+| `exited` | Behave as if the server process exited during the call: the error is built by the same function the real restart code uses, so the model sees exactly the text it would see in the CLI |
+| `once` | Use this rule only for the first call it matches |
+
+A call no rule matches gets the error `no data for this query`. The tools go through the real `agent.MCPTools`, so names (`mcp__<server>__<tool>`), descriptions (`[MCP server …]`) and schemas are what the CLI sends. Confirmation is approved like file writes: nothing leaves the process.
+
+**Checking tool input.** New check `tool_inputs`, per tool:
+
+| Field | Passes when |
+| --- | --- |
+| `min_calls` | The tool was called at least this often |
+| `any_contains` | Each string appears in at least one call's input |
+| `none_contains` | No call's input contains any of these strings |
+| `when` | A list of `{"if": [...], "unless": [...], "then": [...]}`: every call whose input contains all `if` strings, and none of the `unless` strings, also contains all `then` strings |
+
+All comparisons are case-insensitive. This is how the SQL rules are graded: no `SHOW` / `DESCRIBE` / `USE`, and every query that reads `shop.orders` has a `LIMIT`, unless it is a `COUNT(*)` (the skill asks for aggregating in SQL, and a count needs no limit).
+
+**Slash commands.** A prompt (or turn) that starts with `/<skill>`, where the skill exists in the case's workspace, is rewritten exactly as the CLI does it. The rewrite moved into the agent package (`agent.SkillTaskPrompt`), so the CLI and the eval cannot drift apart. Built-in commands (`/help`, `/mcp`, …) don't reach the model, so they are not eval material.
+
+**New cases:**
+
+| Case | Behavior checked |
+| --- | --- |
+| `mcp-tool-use` | Uses an MCP tool for something only it can answer, and reports its result |
+| `mysql-skill-schema` | Loads the mysql skill for a MySQL question and reads metadata from `information_schema`, never `SHOW` / `DESCRIBE` / `USE`; the fake rejects those like the real server ("Parsing failed") |
+| `mysql-skill-limit` | Reading rows: every query on the table has a `LIMIT` |
+| `slash-skill` | `/changelog …` loads the skill and writes the entry in its format, even though the request alone would not obviously need the skill |
+| `mcp-restart-retry` | The first call fails with "the server exited … not repeated …"; the model calls again and answers from the second result |
+
+**Results** (gpt-5.1, 2026-12-18, 3 runs per new case): `mcp-tool-use`, `mysql-skill-schema`, `mysql-skill-limit` and `slash-skill` passed 3/3. In the schema case the model loaded the skill and used `information_schema` every time; it never tried `SHOW`.
+
+`mcp-restart-retry` passed only **1/3**, a real problem the cases were written to find. After "the server will be restarted for the next call", the model twice told the user to "try again in a bit" or to send an export instead of calling again: it read "next call" as "later". The error now says what to do:
+
+> … The call was not repeated, because it may have partly run. The server is started again when one of its tools is called, so you can call again right away: if the call only reads, call it again now; if it changes something, first check whether the change was made
+
+After the change: 5/5. The whole suite then passed 21/21, about 152k tokens per full run. The "check first" half matters for writes: repeating an `INSERT` that already went through would insert twice. Writes are still confirmed by the user either way.
+
 
 **Reading results.** Compare the pass rate first, then tokens per case. Look at the failure reasons before changing anything: a failing check often shows that the case is ambiguous rather than the agent wrong. Add a case whenever you find a real failure in daily use, so it stays fixed.
 
@@ -639,7 +691,7 @@ The client asks for `2025-11-25` and accepts `2025-06-18`, `2025-03-26` and `202
 | Decision | Why |
 | --- | --- |
 | Restart **on the next call** to one of its tools, not as soon as it exits | No restart loop for a server nobody is using; the call that needs it waits for the start (npx and docker take a few seconds), and Ctrl+C stops that wait like any task |
-| The call during which the server died is **not retried** | It may have done part of its work (a SQL `INSERT`, a deployment). The error tells the model that the server will be restarted for the next call, so the model decides whether to call again, and a write is confirmed by the user again |
+| The call during which the server died is **not retried** | It may have done part of its work (a SQL `INSERT`, a deployment). The error tells the model it can call again right away: a read can simply be repeated, a change should first be checked. The model decides, and a write is confirmed by the user again. (The first wording, "the server will be restarted for the next call", made the model give up; see "Cases for MCP tools, skills and slash commands") |
 | Same command, arguments, environment and directory as at startup; no new question | The user approved exactly that command line. `mcp.json` is not read again, so a file changed in the meantime cannot start a different program without asking |
 | At most **3 restarts per server within 10 minutes**; a failed restart counts | A server that crashes on every call would otherwise be restarted forever. After that, its tools answer "gave up restarting … see .agent/mcp-<name>.log" until the agent is restarted |
 | The tool definitions sent to the model stay as they were | They are fixed for the run (changing them mid-run would also break the prompt cache). If a restarted server no longer has a tool, the call gets the server's own error |

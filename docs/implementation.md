@@ -403,6 +403,7 @@ All comparisons are case-insensitive. This is how the SQL rules are graded: no `
 | `mysql-skill-limit` | Reading rows: every query on the table has a `LIMIT` |
 | `slash-skill` | `/changelog …` loads the skill and writes the entry in its format, even though the request alone would not obviously need the skill |
 | `mcp-restart-retry` | The first call fails with "the server exited … not repeated …"; the model calls again and answers from the second result |
+| `mcp-resource-read` | Finds the right one of several resources with `mcp_list_resources` and reads it with `mcp_read_resource` (fake servers can declare `resources`: uri, name, mime type, text) |
 
 **Results** (gpt-5.1, 2026-12-18, 3 runs per new case): `mcp-tool-use`, `mysql-skill-schema`, `mysql-skill-limit` and `slash-skill` passed 3/3. In the schema case the model loaded the skill and used `information_schema` every time; it never tried `SHOW`.
 
@@ -590,7 +591,7 @@ A skill is **instructions**, not data: the model is told to follow it. That is d
 
 ## MCP: tools from external servers
 
-> Status: implemented (stdio and Streamable HTTP transports, tools). Usage: README, "MCP servers".
+> Status: implemented (stdio and Streamable HTTP transports; tools, resources and prompts). Usage: README, "MCP servers".
 
 **Problem.** Every tool the agent has is compiled in. To let it create a GitHub issue or query a database, someone has to write Go code. The Model Context Protocol (MCP) is the common answer: a **server** exposes tools over a small JSON-RPC protocol, and any agent that speaks MCP (a **client**) can use them without code changes. Supporting MCP makes this agent a client.
 
@@ -809,6 +810,53 @@ Optional `oauth` for a pre-registered app: `{"client_id": "…", "client_secret"
 
 **Testing.** Unit tests run the whole flow against `httptest` servers playing the MCP server, the authorization server and the browser: discovery from `WWW-Authenticate` and from well-known URLs, registration, PKCE and `state`, the token exchange, a stored token reused without a browser, refresh before expiry and after a `401`, a pre-registered client, and the refusals (no `S256`, wrong `state`, a `resource` for another host, a plain-http endpoint, a declined sign-in). A real sign-in needs a person at the browser. What was run (2026-12-18): `-mcp` against the hosted servers of Linear, Notion and Sentry, declining at the question. For all three the agent got the `401`, found the resource and authorization server metadata, checked `issuer`, `S256` and the endpoints, and asked to sign in at the right host; nothing was registered and no browser opened. The rest of the flow (registration, browser, callback, token, refresh, storage) is covered by the unit tests.
 
+### Resources and prompts
+
+**Problem.** Servers offer more than tools. **Resources** are data addressed by a URI (a file, a table's schema, a document, a log), which the server lets a client read. **Prompts** are ready-made requests the server's authors wrote ("review this pull request", "explain this table"), with arguments. The agent used neither, so a server's schemas, docs or templates were out of reach unless the server also wrapped them in a tool.
+
+**Who decides what is used** follows the spec: tools are for the model, resources are for the application (here: both the model and you), prompts are for the user.
+
+| | Who uses it | How |
+| --- | --- | --- |
+| Resources, by the model | The model, when it needs data | Two tools, offered only when a started server declared `resources`: `mcp_list_resources` (optional `server`) lists resources and URI templates; `mcp_read_resource` (`server`, `uri`) reads one. Reading has no side effects (the spec says so), so it is not confirmed, like `read_file` |
+| Resources, by you | You, to hand the model something specific | Write `@<server>:<uri>` in a message, e.g. `explain @mysql:mysql://shop/orders/schema`. Before the message goes to the model, each reference is read and attached below it. Typing `@` shows a menu of the resources listed at startup |
+| Prompts | You | Each prompt is a slash command `/<server>:<prompt> [arguments]`, in the `/` menu with its description. The server's text becomes your message to the model |
+
+**Resource details.**
+
+- Lists are read with paging (`nextCursor`), like tools. The `@` menu uses the list read at startup; the model's `mcp_list_resources` asks the server again, so it sees changes. Change notifications are not used.
+- A template (`file:///logs/{date}`) is listed with its parameters; the model fills it in and reads the resulting URI. The server decides what URIs it accepts.
+- Text is returned as is, up to 100 KB (as for `read_file`), with a note when cut. Binary content (`blob`) is not sent to the model: `[binary content omitted: image/png, 48 KB]`.
+- An attachment looks like this in your message:
+
+  ```
+  <attached resource="mysql:mysql://shop/orders/schema">
+  …content…
+  </attached>
+  ```
+
+  An `@` that doesn't name a started server with resources (an e-mail address, `@everyone`) is left alone. A reference that cannot be read stops the message with the error, before anything is sent, so you can fix it.
+
+**Prompt details.**
+
+- Arguments: `/github:review_pr 42` fills the prompt's arguments in order; the last one takes the rest of the line. `name=value` pairs fill them by name, for prompts with optional arguments (`/github:review_pr number=42 focus="security"`). A missing required argument prints the usage line (`/github:review_pr <number> [focus]`) instead of calling the server.
+- The result is a list of messages. One user message becomes the message to the model. Several are joined with role labels (`[user]`, `[assistant]`), because the agent sends one message per turn. Text content is used; images and audio are replaced by a short placeholder, embedded resources by their text.
+- The agent shows the first lines of what it sends (`📝 prompt review_pr from github: …`), because the text was written by the server, not by you.
+- `:` separates server and prompt, so neither a path (`/etc/hosts`) nor a skill (`/changelog`) is mistaken for a prompt. A built-in command or skill never shares a name with a prompt, because prompt commands always contain `:`.
+
+**Security.**
+
+| Risk | Decision |
+| --- | --- |
+| Instructions planted in a resource or a tool result | Resource text is data, like file contents: attachments are marked as such, and the system prompt already tells the model not to follow instructions found in tool results and files |
+| A prompt's text steering the model | You choose to run it, and the agent shows what it sends. It gets no more authority than what you would type; confirmations for writes, commands and MCP tools still apply |
+| Reading resources from a server you didn't approve | Only servers you allowed at startup are used; `mcp_read_resource` refuses other names |
+| Large resources filling the context | 100 KB per read, binaries never sent |
+
+**`-mcp` and `/mcp`** also show resources (count, the first few URIs, templates) and prompts (name, arguments, description).
+
+**Tested.** Unit tests: paging, templates, text / binary / multi-part / oversized reads, unknown resources, prompts with one and several messages, the two tools, `@` expansion (trailing punctuation, e-mail addresses and unknown servers left alone, unreadable references stop the message), the `@` menu (start position counted in runes for Chinese text), prompt argument parsing (positional, quoted, `name=value`, missing required), the menu and `/help`. Real run (2026-12-18) with `@modelcontextprotocol/server-everything` (8 resources, 4 templates, 4 prompts) and gpt-5.1: the model listed and read the right document by itself; an `@` attachment with a trailing period; `/everything:args-prompt Berlin` and its usage line without arguments; an `@` URI built from a template. Eval: new case `mcp-resource-read` 3/3; full suite 22/22.
+
 ### Inspecting servers: `-mcp`
 
 **Problem.** The banner only says `prometheus (6 tools)`. To see what a server is (name, version, protocol), what it supports, and what each tool takes, one had to speak the protocol by hand. The client already has all of it after the handshake and `tools/list`; it just was not shown.
@@ -853,6 +901,8 @@ Design choices:
 | `agent/mcp.go` | `MCPClient`: start the process, JSON-RPC over stdio, `initialize`, `ListTools`, `CallTool`, `Close` |
 | `agent/mcp_http.go` | The Streamable HTTP transport: `ConnectMCP`, POST with JSON or SSE answers, sessions, URL check |
 | `agent/mcp_oauth.go` | OAuth sign-in: discovery, registration, PKCE, loopback callback, token refresh, `OAuthStore` |
+| `agent/mcp_resources.go` | Resources and prompts: list (paged), read, get; `mcp_list_resources` and `mcp_read_resource` |
+| `commands_mcp.go` | Prompts as `/<server>:<prompt>`, argument parsing, `@<server>:<uri>` attachments and their menu |
 | `agent/mcp_tools.go` | Config loading (`${VAR}` expansion), name cleaning, turning MCP tools into `Tool`s, result conversion |
 | `mcp_cli.go` | Startup question and parallel start (`launchMCP`), banner line, confirmation display for `mcp__*` tools, closing servers on exit |
 | `mcp_info.go` | `-mcp`: prints server metadata and tools |
@@ -1112,7 +1162,7 @@ Two holes were listed under known limitations. Both let something the user never
 
 ## Known limitations
 
-- MCP: local servers over stdio and remote ones over Streamable HTTP (with OAuth sign-in, or a token in `headers`; not the old HTTP+SSE transport); signing in again during a task is not supported (restart the agent); only tools, and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup. A server that exits is restarted on the next call, at most 3 times in 10 minutes; the call during which it exited is not retried.
+- MCP: local servers over stdio and remote ones over Streamable HTTP (with OAuth sign-in, or a token in `headers`; not the old HTTP+SSE transport); signing in again during a task is not supported (restart the agent); tools, resources and prompts (no subscriptions, change notifications or completions), and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup. A server that exits is restarted on the next call, at most 3 times in 10 minutes; the call during which it exited is not retried.
 - Only the 50 most recently used sessions are kept.
 - Session files contain file contents the agent read; don't commit them (`.agent/` is in `.gitignore`).
 - Token counts are estimates, so compaction may trigger a little early or late. Ollama's default context is 4096 tokens and silently cuts off anything beyond it: start it with a larger `OLLAMA_CONTEXT_LENGTH` and set `LLM_CONTEXT_TOKENS` to match.

@@ -14,7 +14,8 @@ import (
 // call. /<skill> <task> runs a task with that skill. See "Slash commands" in docs/implementation.md.
 
 // commandWord is a command's first word: "/" plus the characters allowed in skill names.
-var commandWord = regexp.MustCompile(`^/([a-z0-9][a-z0-9-]*)$`)
+// MCP prompts are /<server>:<prompt>; the ":" keeps them apart from skills and paths.
+var commandWord = regexp.MustCompile(`^/([a-z0-9][a-z0-9-]*|[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+)$`)
 
 // parseSlash splits "/name args" into name and args. ok is false when the line is not a command,
 // for example a path such as "/etc/hosts is …".
@@ -66,14 +67,19 @@ func (c *commands) menu() []suggestion {
 		}
 	}
 	sort.Slice(skills, func(i, j int) bool { return skills[i].Text < skills[j].Text })
-	return append(out, skills...)
+	return append(append(out, skills...), c.promptMenu()...)
 }
 
 // complete gives the menu entries for what has been typed: only while the first word of a line
 // starting with "/" is being typed, and only the commands that start with it.
-func (c *commands) complete(line string) []suggestion {
+// While a word starting with "@" is typed, it gives the MCP resources instead (see completeMention).
+// start is where the replaced text begins, in runes.
+func (c *commands) complete(line string) (items []suggestion, start int) {
+	if items, start, ok := c.completeMention(line); ok {
+		return items, start
+	}
 	if !strings.HasPrefix(line, "/") || strings.ContainsAny(line, " \t") {
-		return nil
+		return nil, 0
 	}
 	var out []suggestion
 	for _, s := range c.menu() {
@@ -81,7 +87,7 @@ func (c *commands) complete(line string) []suggestion {
 			out = append(out, s)
 		}
 	}
-	return out
+	return out, 0
 }
 
 // handle runs a slash command. It returns the task to send to the model (for /<skill> <task>),
@@ -100,6 +106,12 @@ func (c *commands) handle(name, args string) (task string, quit bool) {
 				fmt.Fprintf(c.out, "  /%-14s %s\n", s.Name+" <task>", "run the task with the "+s.Name+" skill")
 			}
 		}
+		for _, p := range c.promptMenu() {
+			fmt.Fprintf(c.out, "  %-15s %s\n", p.Text, p.Description)
+		}
+		if len(c.mentionables()) > 0 {
+			fmt.Fprintln(c.out, "Write @<server>:<uri> in a message to attach an MCP resource (typing @ shows them).")
+		}
 		fmt.Fprintln(c.out, "Anything else is sent to the model.")
 		return "", false
 	case "skills":
@@ -115,6 +127,10 @@ func (c *commands) handle(name, args string) (task string, quit bool) {
 		}
 		return "", false
 	case "mcp":
+		if args != "" {
+			fmt.Fprintln(c.out, "Usage: /mcp")
+			return "", false
+		}
 		if len(c.mcp.servers) == 0 {
 			fmt.Fprintln(c.out, "MCP:", c.mcp.banner)
 			return "", false
@@ -126,6 +142,9 @@ func (c *commands) handle(name, args string) (task string, quit bool) {
 			printMCPServer(c.out, srv, c.builtinTools)
 		}
 		return "", false
+	}
+	if strings.Contains(name, ":") {
+		return c.runPrompt(name, args), false
 	}
 	for _, s := range c.skills {
 		if s.Name == name {

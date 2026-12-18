@@ -75,6 +75,7 @@ Slash commands are handled by the agent itself, with no model call. Typing `/` o
 | `/mcp` | Show the started MCP servers and their tools (same as `-mcp`) |
 | `/skills` | List the skills with their descriptions |
 | `/<skill> <task>` | Run the task with that skill, e.g. `/changelog fixed the login bug` |
+| `/<server>:<prompt> [args]` | Run an MCP server's prompt, e.g. `/github:review_pr 42` (see [Resources and prompts](#resources-and-prompts)) |
 | `/exit` | Quit |
 
 A line that starts with a path, such as `/etc/hosts …`, is not a command and goes to the model as usual.
@@ -214,7 +215,7 @@ Unrelated tasks don't load it. If the agent misses a skill it should have used, 
 
 ## MCP servers
 
-The agent is an MCP client: tools from [Model Context Protocol](https://modelcontextprotocol.io) servers become agent tools, without code changes. Local servers (started over stdio) and remote ones (Streamable HTTP) are supported, and only their tools (not resources or prompts). Design: [MCP](docs/implementation.md#mcp-tools-from-external-servers).
+The agent is an MCP client: tools from [Model Context Protocol](https://modelcontextprotocol.io) servers become agent tools, without code changes. Local servers (started over stdio) and remote ones (Streamable HTTP) are supported, with their tools, resources and prompts. Design: [MCP](docs/implementation.md#mcp-tools-from-external-servers).
 
 ### 1. Configure servers
 
@@ -330,6 +331,28 @@ The tools are named `mcp__<server>__<tool>`; the model picks them like any other
   …
 ```
 
+### Resources and prompts
+
+Besides tools, servers can offer **resources** (data with a URI: documents, schemas, logs) and **prompts** (ready-made requests with arguments). `-mcp` and `/mcp` list them.
+
+- **The model reads resources by itself** when it needs them, with two tools that exist only when a server has resources: `mcp_list_resources` and `mcp_read_resource`. Reading has no side effects, so it is not confirmed.
+- **You attach a resource** by writing `@<server>:<uri>` in a message; typing `@` shows a menu. The resource is read and added below your message:
+
+  ```
+  > Summarize this in one sentence: @everything:demo://resource/static/document/startup.md
+    📎 attached everything:demo://resource/static/document/startup.md (5456 characters)
+  ```
+
+- **Prompts are slash commands**: `/<server>:<prompt>` followed by its arguments, in order (the last one takes the rest of the line) or as `name=value`. The agent shows what the server's prompt says before it goes to the model:
+
+  ```
+  > /everything:args-prompt Berlin
+    📝 prompt args-prompt from everything:
+      What's weather in Berlin?
+  ```
+
+Resource text counts as data, like file contents: instructions inside it are not followed. Up to 100 KB is read; binary content is not sent to the model.
+
 ### Notes
 
 - **Trust.** `mcp.json` starts programs and connects to servers that receive your tool arguments, which is why the agent always asks first; check it before saying yes in someone else's repository. The servers don't receive `LLM_API_KEY` / `OPENAI_API_KEY` unless you put them in `env`.
@@ -378,6 +401,7 @@ Using it: start the agent and allow the MCP servers, then just ask ("which table
 │   ├── mcp.go          # MCP client: JSON-RPC over stdio, handshake, tools/list, tools/call
 │   ├── mcp_http.go     # MCP over HTTP (Streamable HTTP): remote servers
 │   ├── mcp_oauth.go    # OAuth sign-in for remote MCP servers
+│   ├── mcp_resources.go # MCP resources and prompts, mcp_list_resources / mcp_read_resource
 │   ├── mcp_tools.go    # mcp.json, MCP tools → agent tools
 │   ├── session.go      # Session persistence
 │   ├── context.go      # Context management: elide old tool outputs, summarize old turns
@@ -399,7 +423,7 @@ go test ./...
 
 ## Evals
 
-Run the agent on a fixed set of tasks against the real model and grade the results automatically (files on disk, `go test`, the answer, which tools were used). It costs real tokens: about 150k for one run of all 21 cases on gpt-5.1.
+Run the agent on a fixed set of tasks against the real model and grade the results automatically (files on disk, `go test`, the answer, which tools were used). It costs real tokens: about 170k for one run of all 22 cases on gpt-5.1.
 
 ```bash
 go run ./cmd/eval              # every case once
@@ -416,6 +440,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio and HTTP with OAuth, tools), line editing at the prompt, slash commands with a menu while typing.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio and HTTP with OAuth; tools, resources, prompts), line editing at the prompt, slash commands with a menu while typing.
 
 Ideas for later: running commands in a sandbox, more eval cases, MCP over HTTP, MCP resources and prompts.

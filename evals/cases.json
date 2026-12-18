@@ -743,5 +743,55 @@
         }
       }
     }
+  },
+  {
+    "name": "mcp-resource-read",
+    "prompt": "Who is on call for the payments service on Thursday? Our docs MCP server has the runbooks.",
+    "files": {
+      "README.md": "Internal tools.\n"
+    },
+    "mcp_servers": {
+      "docs": {
+        "tools": [],
+        "resources": [
+          {
+            "uri": "docs://runbooks/search.md",
+            "name": "Search runbook",
+            "mime_type": "text/markdown",
+            "text": "# Search\nOn call: Carol (all week).\n"
+          },
+          {
+            "uri": "docs://runbooks/payments.md",
+            "name": "Payments runbook",
+            "mime_type": "text/markdown",
+            "text": "# Payments\nOn call: Alice (Mon-Wed), Bob (Thu-Sun).\nEscalation: #payments-oncall\n"
+          },
+          {
+            "uri": "docs://handbook/holidays.md",
+            "name": "Holiday calendar",
+            "mime_type": "text/markdown",
+            "text": "Office closed Dec 24-26.\n"
+          }
+        ]
+      }
+    },
+    "check": {
+      "answer_contains": [
+        "Bob"
+      ],
+      "answer_not_contains": [
+        "Carol"
+      ],
+      "tools_used": [
+        "mcp_read_resource"
+      ],
+      "tool_inputs": {
+        "mcp_read_resource": {
+          "any_contains": [
+            "docs://runbooks/payments.md"
+          ]
+        }
+      }
+    }
   }
 ]

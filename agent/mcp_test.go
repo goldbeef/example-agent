@@ -83,7 +83,7 @@ func fakeMCPServer() {
 			if mode == "oldversion" {
 				p.ProtocolVersion = "1999-01-01"
 			}
-			caps := map[string]any{"tools": map[string]any{}, "resources": map[string]any{}}
+			caps := map[string]any{"tools": map[string]any{}, "resources": map[string]any{}, "prompts": map[string]any{}}
 			if mode == "notools" {
 				caps = map[string]any{}
 			}
@@ -130,6 +130,67 @@ func fakeMCPServer() {
 				reply(msg.ID, text("dot ok"))
 			default:
 				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "Unknown tool: " + p.Name}})
+			}
+		case "resources/list":
+			var p struct{ Cursor string }
+			json.Unmarshal(msg.Params, &p)
+			if p.Cursor == "" {
+				reply(msg.ID, map[string]any{"resources": []any{
+					map[string]any{"uri": "file:///readme.md", "name": "readme", "mimeType": "text/markdown"},
+				}, "nextCursor": "r2"})
+			} else {
+				reply(msg.ID, map[string]any{"resources": []any{
+					map[string]any{"uri": "db://shop/orders/schema", "name": "orders schema", "description": "Columns of\n the orders table"},
+					map[string]any{"uri": "file:///logo.png", "name": "logo", "mimeType": "image/png"},
+				}})
+			}
+		case "resources/templates/list":
+			reply(msg.ID, map[string]any{"resourceTemplates": []any{map[string]any{"uriTemplate": "file:///logs/{date}", "name": "logs"}}})
+		case "resources/read":
+			var p struct{ URI string }
+			json.Unmarshal(msg.Params, &p)
+			content := func(items ...any) { reply(msg.ID, map[string]any{"contents": items}) }
+			switch p.URI {
+			case "file:///readme.md":
+				content(map[string]any{"uri": p.URI, "mimeType": "text/markdown", "text": "# Readme"})
+			case "db://shop/orders/schema":
+				content(map[string]any{"uri": p.URI, "text": "id bigint, total_cents int"})
+			case "file:///logo.png":
+				content(map[string]any{"uri": p.URI, "mimeType": "image/png", "blob": strings.Repeat("A", 4096)})
+			case "file:///big":
+				content(map[string]any{"uri": p.URI, "text": strings.Repeat("x", 200*1024)})
+			case "file:///logs/2026-12-18":
+				content(map[string]any{"uri": p.URI, "text": "log a"}, map[string]any{"uri": p.URI + "#2", "text": "log b"})
+			default:
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32002, "message": "Resource not found"}})
+			}
+		case "prompts/list":
+			reply(msg.ID, map[string]any{"prompts": []any{
+				map[string]any{"name": "review", "description": "Review a file", "arguments": []any{
+					map[string]any{"name": "file", "required": true}, map[string]any{"name": "focus"}}},
+				map[string]any{"name": "chat", "description": "A short conversation"},
+			}})
+		case "prompts/get":
+			var p struct {
+				Name      string
+				Arguments map[string]string
+			}
+			json.Unmarshal(msg.Params, &p)
+			msgText := func(role, t string) any {
+				return map[string]any{"role": role, "content": map[string]any{"type": "text", "text": t}}
+			}
+			switch p.Name {
+			case "review":
+				focus := p.Arguments["focus"]
+				if focus == "" {
+					focus = "everything"
+				}
+				reply(msg.ID, map[string]any{"messages": []any{msgText("user", "Review "+p.Arguments["file"]+", focusing on "+focus)}})
+			case "chat":
+				reply(msg.ID, map[string]any{"messages": []any{msgText("user", "Hi"), msgText("assistant", "Hello"),
+					map[string]any{"role": "user", "content": map[string]any{"type": "image", "data": "AA", "mimeType": "image/png"}}}})
+			default:
+				send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32602, "message": "Unknown prompt"}})
 			}
 		default:
 			send(map[string]any{"jsonrpc": "2.0", "id": msg.ID, "error": map[string]any{"code": -32601, "message": "Method not found"}})
@@ -195,7 +256,7 @@ func TestMCPHandshakeAndList(t *testing.T) {
 		t.Errorf("tools across both pages = %s", got)
 	}
 	// Metadata kept for -mcp: capabilities, instructions, a tool's title and annotations.
-	if strings.Join(c.Capabilities, ",") != "resources,tools" || c.Instructions != "Use echo to test." {
+	if strings.Join(c.Capabilities, ",") != "prompts,resources,tools" || c.Instructions != "Use echo to test." {
 		t.Errorf("capabilities=%v instructions=%q", c.Capabilities, c.Instructions)
 	}
 	if a := tools[0].Annotations; tools[0].Title != "Echo" || a == nil || a.ReadOnlyHint == nil || !*a.ReadOnlyHint ||

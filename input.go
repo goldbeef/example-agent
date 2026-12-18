@@ -32,7 +32,8 @@ type console interface {
 	// It returns errAborted for Ctrl+C and io.EOF for Ctrl+D or the end of input.
 	ReadLine(prompt string) (string, error)
 	// SetCompleter sets the menu shown while typing at the Loop prompt (on a terminal only).
-	SetCompleter(func(line string) []suggestion)
+	// It returns the entries and where (in runes) the text they replace starts.
+	SetCompleter(func(line string) (items []suggestion, start int))
 	// Close restores the terminal. It must run on every way out of the program.
 	Close()
 }
@@ -79,7 +80,7 @@ func (p *plainConsole) Loop(prompt string, handle func(string) bool) error {
 	}
 }
 
-func (p *plainConsole) SetCompleter(func(string) []suggestion) {}
+func (p *plainConsole) SetCompleter(func(string) ([]suggestion, int)) {}
 
 func (p *plainConsole) Close() {}
 
@@ -87,10 +88,10 @@ func (p *plainConsole) Close() {}
 // and restores it before the agent runs a line, so during a task Ctrl+C is a normal SIGINT.
 type promptConsole struct {
 	saved    *term.State // the terminal as it was at start, restored by Close
-	complete func(line string) []suggestion
+	complete func(line string) ([]suggestion, int)
 }
 
-func (c *promptConsole) SetCompleter(f func(string) []suggestion) { c.complete = f }
+func (c *promptConsole) SetCompleter(f func(string) ([]suggestion, int)) { c.complete = f }
 
 // Close restores the terminal, in case the program ends while a prompt is open (e.g. kill -INT).
 func (c *promptConsole) Close() { _ = term.Restore(int(os.Stdin.Fd()), c.saved) }
@@ -155,11 +156,12 @@ func (c *promptConsole) menu(d prompt.Document) ([]prompt.Suggest, pstrings.Rune
 		return nil, 0, 0
 	}
 	text := d.TextBeforeCursor()
+	items, start := c.complete(text)
 	var out []prompt.Suggest
-	for _, s := range c.complete(text) {
+	for _, s := range items {
 		out = append(out, prompt.Suggest{Text: s.Text, Description: s.Description})
 	}
-	return out, 0, pstrings.RuneCountInString(text)
+	return out, pstrings.RuneNumber(start), pstrings.RuneCountInString(text)
 }
 
 // keepTitle stops go-prompt from clearing the terminal window's title after every prompt.

@@ -175,33 +175,7 @@ func (c *MCPClient) initialize(ctx context.Context) error {
 
 // ListTools returns all of the server's tools, following nextCursor across pages.
 func (c *MCPClient) ListTools(ctx context.Context) ([]MCPTool, error) {
-	ctx, cancel := context.WithTimeout(ctx, mcpStartTimeout)
-	defer cancel()
-	var all []MCPTool
-	cursor := ""
-	for page := 0; page < 100; page++ {
-		var params any
-		if cursor != "" {
-			params = map[string]any{"cursor": cursor}
-		}
-		raw, err := c.call(ctx, "tools/list", params)
-		if err != nil {
-			return nil, fmt.Errorf("tools/list: %w", err)
-		}
-		var res struct {
-			Tools      []MCPTool `json:"tools"`
-			NextCursor string    `json:"nextCursor"`
-		}
-		if err := json.Unmarshal(raw, &res); err != nil {
-			return nil, fmt.Errorf("tools/list: bad result: %w", err)
-		}
-		all = append(all, res.Tools...)
-		if res.NextCursor == "" {
-			return all, nil
-		}
-		cursor = res.NextCursor
-	}
-	return nil, errors.New("tools/list: too many pages")
+	return listPaged[MCPTool](ctx, c, "tools/list", "tools")
 }
 
 // CallTool runs one tool and turns its result into text for the model.
@@ -226,22 +200,46 @@ func (c *MCPClient) CallTool(ctx context.Context, name string, args json.RawMess
 	return clip(text), nil
 }
 
+// mcpContent is one item of MCP content (tool results, prompt messages).
+type mcpContent struct {
+	Type     string `json:"type"`
+	Text     string `json:"text"`
+	URI      string `json:"uri"`
+	Name     string `json:"name"`
+	MimeType string `json:"mimeType"`
+	Resource *struct {
+		URI      string `json:"uri"`
+		MimeType string `json:"mimeType"`
+		Text     string `json:"text"`
+	} `json:"resource"`
+}
+
+// text turns one content item into text for the model; what can't be shown becomes a placeholder.
+func (item mcpContent) text() string {
+	switch item.Type {
+	case "text":
+		return item.Text
+	case "image", "audio":
+		return fmt.Sprintf("[%s omitted (%s)]", item.Type, item.MimeType)
+	case "resource_link":
+		return fmt.Sprintf("[resource %s: %s]", item.Name, item.URI)
+	case "resource":
+		if item.Resource != nil && item.Resource.Text != "" {
+			return item.Resource.Text
+		} else if item.Resource != nil {
+			return "[binary resource omitted: " + item.Resource.URI + "]"
+		}
+		return ""
+	}
+	return "[unsupported content type " + item.Type + "]"
+}
+
 // mcpResultText flattens a tools/call result's content into text.
 func mcpResultText(raw json.RawMessage) (string, bool, error) {
 	var res struct {
-		ResultType string `json:"resultType"`
-		IsError    bool   `json:"isError"`
-		Content    []struct {
-			Type     string `json:"type"`
-			Text     string `json:"text"`
-			URI      string `json:"uri"`
-			Name     string `json:"name"`
-			MimeType string `json:"mimeType"`
-			Resource *struct {
-				URI  string `json:"uri"`
-				Text string `json:"text"`
-			} `json:"resource"`
-		} `json:"content"`
+		ResultType        string          `json:"resultType"`
+		IsError           bool            `json:"isError"`
+		Content           []mcpContent    `json:"content"`
 		StructuredContent json.RawMessage `json:"structuredContent"`
 	}
 	if err := json.Unmarshal(raw, &res); err != nil {
@@ -252,21 +250,8 @@ func mcpResultText(raw json.RawMessage) (string, bool, error) {
 	}
 	var parts []string
 	for _, item := range res.Content {
-		switch item.Type {
-		case "text":
-			parts = append(parts, item.Text)
-		case "image", "audio":
-			parts = append(parts, fmt.Sprintf("[%s omitted (%s)]", item.Type, item.MimeType))
-		case "resource_link":
-			parts = append(parts, fmt.Sprintf("[resource %s: %s]", item.Name, item.URI))
-		case "resource":
-			if item.Resource != nil && item.Resource.Text != "" {
-				parts = append(parts, item.Resource.Text)
-			} else if item.Resource != nil {
-				parts = append(parts, "[binary resource omitted: "+item.Resource.URI+"]")
-			}
-		default:
-			parts = append(parts, "[unsupported content type "+item.Type+"]")
+		if t := item.text(); t != "" {
+			parts = append(parts, t)
 		}
 	}
 	if len(parts) == 0 && len(res.StructuredContent) > 0 {

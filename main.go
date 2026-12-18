@@ -295,6 +295,7 @@ func main() {
 		if input == "exit" {
 			return true
 		}
+		fromServer := false // an MCP prompt's text: its @ references are not read
 		if name, args, ok := parseSlash(input); ok {
 			task, quit := cmds.handle(name, args)
 			if quit {
@@ -303,10 +304,18 @@ func main() {
 			if task == "" {
 				return false
 			}
-			input = task
+			input, fromServer = task, strings.Contains(name, ":")
 		}
 		if input == "" {
 			return false
+		}
+		if !fromServer {
+			expanded, err := cmds.expandMentions(input)
+			if err != nil {
+				fmt.Println(err)
+				return false
+			}
+			input = expanded
 		}
 		streamed.Reset()
 		ctx, cancel := context.WithCancel(context.Background())

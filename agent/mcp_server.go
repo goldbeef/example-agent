@@ -70,15 +70,42 @@ func (s *MCPServer) Status() string {
 // CallTool runs a tool, restarting the server first if its process has exited. A call during which
 // the server exits is not repeated: it may have done part of its work.
 func (s *MCPServer) CallTool(ctx context.Context, name string, args json.RawMessage) (string, error) {
+	return withClient(ctx, s, func(c *MCPClient) (string, error) { return c.CallTool(ctx, name, args) })
+}
+
+// withClient runs f on a running client, like CallTool: restarting the server first if it exited,
+// and not repeating a call during which it exited.
+func withClient[T any](ctx context.Context, s *MCPServer, f func(*MCPClient) (T, error)) (T, error) {
+	var zero T
 	c, err := s.ready(ctx)
 	if err != nil {
-		return "", err
+		return zero, err
 	}
-	out, err := c.CallTool(ctx, name, args)
+	out, err := f(c)
 	if err != nil && c.gone() {
-		return "", MCPNotRepeated(err)
+		return zero, MCPNotRepeated(err)
 	}
 	return out, err
+}
+
+// ListResources lists the server's resources (see MCPClient.ListResources).
+func (s *MCPServer) ListResources(ctx context.Context) ([]MCPResource, error) {
+	return withClient(ctx, s, func(c *MCPClient) ([]MCPResource, error) { return c.ListResources(ctx) })
+}
+
+// ListResourceTemplates lists the server's resource templates.
+func (s *MCPServer) ListResourceTemplates(ctx context.Context) ([]MCPResourceTemplate, error) {
+	return withClient(ctx, s, func(c *MCPClient) ([]MCPResourceTemplate, error) { return c.ListResourceTemplates(ctx) })
+}
+
+// ReadResource reads one resource.
+func (s *MCPServer) ReadResource(ctx context.Context, uri string) (string, error) {
+	return withClient(ctx, s, func(c *MCPClient) (string, error) { return c.ReadResource(ctx, uri) })
+}
+
+// GetPrompt fills a prompt in.
+func (s *MCPServer) GetPrompt(ctx context.Context, name string, args map[string]string) (string, error) {
+	return withClient(ctx, s, func(c *MCPClient) (string, error) { return c.GetPrompt(ctx, name, args) })
 }
 
 // ready returns a running client, restarting the server if needed.

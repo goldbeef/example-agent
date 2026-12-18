@@ -35,6 +35,27 @@ type mcpServer struct {
 	server *agent.MCPServer // wraps client and restarts the server if it exits; nil if it did not start
 	tools  []agent.MCPTool
 	err    error
+
+	resources []agent.MCPResource         // as listed at startup (for the @ menu and -mcp)
+	templates []agent.MCPResourceTemplate //
+	prompts   []agent.MCPPrompt           //
+	listErrs  []string                    // resources or prompts that could not be listed
+}
+
+// listExtras reads the resources and prompts of a started server. Failures are noted, not fatal:
+// the tools still work.
+func (srv *mcpServer) listExtras() {
+	ctx := context.Background()
+	var err error
+	if srv.resources, err = srv.client.ListResources(ctx); err != nil {
+		srv.listErrs = append(srv.listErrs, err.Error())
+	}
+	if srv.templates, err = srv.client.ListResourceTemplates(ctx); err != nil {
+		srv.listErrs = append(srv.listErrs, err.Error())
+	}
+	if srv.prompts, err = srv.client.ListPrompts(ctx); err != nil {
+		srv.listErrs = append(srv.listErrs, err.Error())
+	}
 }
 
 // launchMCP reads .agent/mcp.json, asks the user before starting anything (the file is part of the
@@ -70,6 +91,11 @@ func launchMCP(root string, readLine func(prompt string) (string, error)) (serve
 		go func(i int) {
 			defer wg.Done()
 			srv := &servers[i]
+			defer func() {
+				if srv.err == nil && srv.client != nil {
+					srv.listExtras()
+				}
+			}()
 			if srv.config.Remote() {
 				url, headers, oc, err := agent.MCPRemote(srv.config, os.LookupEnv)
 				if err != nil {
@@ -145,6 +171,7 @@ func startMCP(root string, taken map[string]bool, readLine func(prompt string) (
 		return setup
 	}
 	var parts []string
+	withResources := map[string]agent.MCPResourceSource{}
 	for _, srv := range servers {
 		if srv.err != nil {
 			parts = append(parts, fmt.Sprintf("%s (failed)", srv.name))
@@ -160,10 +187,30 @@ func startMCP(root string, taken map[string]bool, readLine func(prompt string) (
 		for _, w := range warnings {
 			setup.warnings = append(setup.warnings, fmt.Sprintf("MCP server %s: %s", srv.name, w))
 		}
-		parts = append(parts, fmt.Sprintf("%s (%d tools)", srv.name, len(tools)))
+		for _, e := range srv.listErrs {
+			setup.warnings = append(setup.warnings, fmt.Sprintf("MCP server %s: %s", srv.name, e))
+		}
+		if srv.client.Has("resources") {
+			withResources[srv.name] = srv.server
+		}
+		parts = append(parts, fmt.Sprintf("%s (%s)", srv.name, serverCounts(srv, len(tools))))
 	}
+	// Two tools for all servers' resources, only when some server has them.
+	setup.tools = append(setup.tools, agent.MCPResourceTools(withResources)...)
 	setup.banner = strings.Join(parts, ", ")
 	return setup
+}
+
+// serverCounts is "4 tools, 3 resources, 2 prompts", leaving out what the server doesn't have.
+func serverCounts(srv mcpServer, tools int) string {
+	out := fmt.Sprintf("%d tools", tools)
+	if n := len(srv.resources) + len(srv.templates); n > 0 {
+		out += fmt.Sprintf(", %d resources", n)
+	}
+	if n := len(srv.prompts); n > 0 {
+		out += fmt.Sprintf(", %d prompts", n)
+	}
+	return out
 }
 
 // newOAuth sets up OAuth sign-in for remote servers: tokens in the user's config directory, the

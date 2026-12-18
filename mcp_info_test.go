@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -54,7 +55,7 @@ func TestPrintMCPServer(t *testing.T) {
 	for _, want := range []string{
 		"prom: Prometheus MCP 3.2.0 · protocol 2025-06-18\n",
 		"  command:       docker run -i img\n",
-		"  capabilities:  logging, tools (only tools are used)\n",
+		"  capabilities:  logging, tools (not used: logging)\n",
 		"  instructions:  Use PromQL. Be brief.\n",
 		"  tools (2 of 3 offered to the model):\n",
 		"    execute_query → mcp__prom__execute_query   server hints: read-only · asks first\n        Execute a PromQL query\n        query string (required)\n",
@@ -87,5 +88,32 @@ func TestServerAction(t *testing.T) {
 	}
 	if strings.Contains(got, "secret") || whereLabel(remote) != "url:" || whereLabel(local) != "command:" {
 		t.Errorf("header values must never be shown: %q", got)
+	}
+}
+
+func TestPrintResourcesAndPrompts(t *testing.T) {
+	srv := mcpServer{name: "docs",
+		templates: []agent.MCPResourceTemplate{{URITemplate: "file:///logs/{date}", Name: "logs"}},
+		prompts:   []agent.MCPPrompt{{Name: "review", Description: "Review a file\nin detail", Arguments: []agent.MCPPromptArgument{{Name: "file", Required: true}}}}}
+	for i := 0; i < 12; i++ {
+		srv.resources = append(srv.resources, agent.MCPResource{URI: fmt.Sprintf("file:///%d.md", i), Name: "doc", MimeType: "text/markdown"})
+	}
+	var b strings.Builder
+	printResources(&b, srv)
+	printPrompts(&b, srv)
+	for _, want := range []string{
+		"  resources (12, 1 templates; attach with @docs:<uri>):\n    file:///0.md   (doc, text/markdown)\n",
+		"    … 2 more (the model lists them all with mcp_list_resources)\n    template file:///logs/{date}   (logs)\n",
+		"  prompts (1; run with /docs:<prompt>):\n    /docs:review <file>\n        Review a file\n",
+	} {
+		if !strings.Contains(b.String(), want) {
+			t.Errorf("lacks %q:\n%s", want, b.String())
+		}
+	}
+	var empty strings.Builder
+	printResources(&empty, mcpServer{name: "x"})
+	printPrompts(&empty, mcpServer{name: "x"})
+	if empty.Len() != 0 {
+		t.Errorf("nothing to show: %q", empty.String())
 	}
 }

@@ -46,9 +46,15 @@ func texts(ss []suggestion) string {
 	return strings.Join(out, " ")
 }
 
+// comp returns only the entries of a completion.
+func comp(c *commands, line string) []suggestion {
+	items, _ := c.complete(line)
+	return items
+}
+
 func TestComplete(t *testing.T) {
 	c := testCommands(&strings.Builder{})
-	all := c.complete("/")
+	all, _ := c.complete("/")
 	if got := texts(all); got != "/help /mcp /skills /exit /changelog /mysql" {
 		t.Errorf("/ → %s", got)
 	}
@@ -62,14 +68,14 @@ func TestComplete(t *testing.T) {
 			t.Errorf("%s: description %q, want %q", s.Text, s.Description, w)
 		}
 	}
-	if got := texts(c.complete("/m")); got != "/mcp /mysql" {
+	if got := texts(comp(c, "/m")); got != "/mcp /mysql" {
 		t.Errorf("/m → %s", got)
 	}
-	if got := texts(c.complete("/ch")); got != "/changelog" {
+	if got := texts(comp(c, "/ch")); got != "/changelog" {
 		t.Errorf("/ch → %s", got)
 	}
 	for _, line := range []string{"", "hello", "/mcp foo", "/zzz", "/etc/hosts 里"} {
-		if got := c.complete(line); len(got) != 0 {
+		if got := comp(c, line); len(got) != 0 {
 			t.Errorf("%q → %v, want nothing", line, got)
 		}
 	}
@@ -77,7 +83,7 @@ func TestComplete(t *testing.T) {
 
 func TestMenuDescriptionIsShort(t *testing.T) {
 	c := &commands{skills: []agent.Skill{{Name: "long", Description: strings.Repeat("很长的说明", 30) + "\nsecond line"}}}
-	d := c.complete("/l")[0].Description
+	d := comp(c, "/l")[0].Description
 	if n := len([]rune(d)); n > len("skill: ")+61 || strings.Contains(d, "\n") || !strings.HasSuffix(d, "…") {
 		t.Errorf("description %q (%d runes)", d, n)
 	}

@@ -58,8 +58,14 @@ func printMCPServer(w io.Writer, srv mcpServer, taken map[string]bool) {
 		fmt.Fprintf(w, "  auth:          %s\n", auth)
 	}
 	caps := strings.Join(c.Capabilities, ", ")
-	if len(c.Capabilities) > 1 {
-		caps += " (only tools are used)"
+	var unused []string
+	for _, k := range c.Capabilities {
+		if k != "tools" && k != "resources" && k != "prompts" {
+			unused = append(unused, k)
+		}
+	}
+	if len(unused) > 0 {
+		caps += " (not used: " + strings.Join(unused, ", ") + ")"
 	}
 	fmt.Fprintf(w, "  capabilities:  %s\n", caps)
 	if c.Instructions != "" {
@@ -96,8 +102,62 @@ func printMCPServer(w io.Writer, srv mcpServer, taken map[string]bool) {
 		}
 		fmt.Fprintf(w, "        %s\n", paramSummary(t.InputSchema))
 	}
-	for _, warn := range warnings {
+	printResources(w, srv)
+	printPrompts(w, srv)
+	for _, warn := range append(warnings, srv.listErrs...) {
 		fmt.Fprintf(w, "  ⚠️  %s\n", warn)
+	}
+}
+
+// printResources lists the first resources and all templates; the model reads them with
+// mcp_read_resource, the user attaches them with @<server>:<uri>.
+func printResources(w io.Writer, srv mcpServer) {
+	if len(srv.resources)+len(srv.templates) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "  resources (%d, %d templates; attach with @%s:<uri>):\n", len(srv.resources), len(srv.templates), srv.name)
+	const shown = 10
+	for i, r := range srv.resources {
+		if i == shown {
+			fmt.Fprintf(w, "    … %d more (the model lists them all with mcp_list_resources)\n", len(srv.resources)-shown)
+			break
+		}
+		fmt.Fprintf(w, "    %s%s\n", r.URI, resourceNote(r.Title, r.Name, r.MimeType))
+	}
+	for _, t := range srv.templates {
+		fmt.Fprintf(w, "    template %s%s\n", t.URITemplate, resourceNote(t.Title, t.Name, t.MimeType))
+	}
+}
+
+func resourceNote(title, name, mime string) string {
+	parts := []string{}
+	if n := orText(title, name); n != "" {
+		parts = append(parts, n)
+	}
+	if mime != "" {
+		parts = append(parts, mime)
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "   (" + strings.Join(parts, ", ") + ")"
+}
+
+// printPrompts lists the prompts as the slash commands that run them.
+func printPrompts(w io.Writer, srv mcpServer) {
+	if len(srv.prompts) == 0 {
+		return
+	}
+	fmt.Fprintf(w, "  prompts (%d; run with /%s:<prompt>):\n", len(srv.prompts), srv.name)
+	for _, p := range srv.prompts {
+		line := "/" + srv.name + ":" + p.Name
+		if u := p.Usage(); u != "" {
+			line += " " + u
+		}
+		fmt.Fprintf(w, "    %s\n", line)
+		if d := firstLine(orText(p.Description, p.Title)); d != "" {
+			fmt.Fprintf(w, "        %s\n", truncate(d, 110))
+		}
 	}
 }
 

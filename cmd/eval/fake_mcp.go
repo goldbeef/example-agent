@@ -17,8 +17,18 @@ import (
 
 // FakeServer is one MCP server of a case.
 type FakeServer struct {
-	Tools       []FakeTool `json:"tools"`
-	AutoApprove []string   `json:"auto_approve"`
+	Tools       []FakeTool     `json:"tools"`
+	AutoApprove []string       `json:"auto_approve"`
+	Resources   []FakeResource `json:"resources"`
+}
+
+// FakeResource is one resource with its text.
+type FakeResource struct {
+	URI         string `json:"uri"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	MimeType    string `json:"mime_type"`
+	Text        string `json:"text"`
 }
 
 // FakeTool is one tool with its scripted answers.
@@ -40,14 +50,15 @@ type FakeResponse struct {
 
 // fakeServer answers tools/call for one FakeServer. It implements agent.MCPCaller.
 type fakeServer struct {
-	name  string
-	tools map[string]FakeTool
-	mu    sync.Mutex
-	used  map[string]bool // "tool#rule" of once-rules already used
+	name      string
+	tools     map[string]FakeTool
+	resources []FakeResource
+	mu        sync.Mutex
+	used      map[string]bool // "tool#rule" of once-rules already used
 }
 
 func newFakeServer(name string, s FakeServer) *fakeServer {
-	f := &fakeServer{name: name, tools: map[string]FakeTool{}, used: map[string]bool{}}
+	f := &fakeServer{name: name, tools: map[string]FakeTool{}, used: map[string]bool{}, resources: s.Resources}
 	for _, t := range s.Tools {
 		f.tools[t.Name] = t
 	}
@@ -84,11 +95,38 @@ func (f *fakeServer) CallTool(_ context.Context, name string, args json.RawMessa
 	return "", errors.New("no data for this query")
 }
 
+// ListResources, ListResourceTemplates and ReadResource make a fakeServer an agent.MCPResourceSource.
+func (f *fakeServer) ListResources(context.Context) ([]agent.MCPResource, error) {
+	var out []agent.MCPResource
+	for _, r := range f.resources {
+		out = append(out, agent.MCPResource{URI: r.URI, Name: r.Name, Description: r.Description, MimeType: r.MimeType})
+	}
+	return out, nil
+}
+
+func (f *fakeServer) ListResourceTemplates(context.Context) ([]agent.MCPResourceTemplate, error) {
+	return nil, nil
+}
+
+func (f *fakeServer) ReadResource(_ context.Context, uri string) (string, error) {
+	for _, r := range f.resources {
+		if r.URI == uri {
+			return r.Text, nil
+		}
+	}
+	return "", errors.New("Resource not found (code -32002)")
+}
+
 // fakeMCPTools builds the agent tools of a case's fake servers, through the same agent.MCPTools as the CLI.
 func fakeMCPTools(servers map[string]FakeServer, taken map[string]bool) ([]agent.Tool, error) {
 	var tools []agent.Tool
+	withResources := map[string]agent.MCPResourceSource{}
 	for _, name := range sortedKeys(servers) {
 		s := servers[name]
+		fake := newFakeServer(name, s)
+		if len(s.Resources) > 0 {
+			withResources[name] = fake
+		}
 		var list []agent.MCPTool
 		for _, t := range s.Tools {
 			schema := t.InputSchema
@@ -97,13 +135,13 @@ func fakeMCPTools(servers map[string]FakeServer, taken map[string]bool) ([]agent
 			}
 			list = append(list, agent.MCPTool{Name: t.Name, Description: t.Description, InputSchema: schema})
 		}
-		ts, _, warnings := agent.MCPTools(name, newFakeServer(name, s), agent.MCPServerConfig{AutoApprove: s.AutoApprove}, list, taken)
+		ts, _, warnings := agent.MCPTools(name, fake, agent.MCPServerConfig{AutoApprove: s.AutoApprove}, list, taken)
 		if len(warnings) > 0 {
 			return nil, fmt.Errorf("mcp_servers.%s: %s", name, strings.Join(warnings, "; "))
 		}
 		tools = append(tools, ts...)
 	}
-	return tools, nil
+	return append(tools, agent.MCPResourceTools(withResources)...), nil
 }
 
 // InputCheck checks the inputs the model gave one tool. Comparisons are case-insensitive.

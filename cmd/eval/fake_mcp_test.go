@@ -104,3 +104,18 @@ func TestExpandSlash(t *testing.T) {
 		}
 	}
 }
+
+func TestFakeResources(t *testing.T) {
+	tools, err := fakeMCPTools(map[string]FakeServer{"docs": {
+		Resources: []FakeResource{{URI: "docs://a.md", Name: "a", Text: "alpha"}},
+	}}, map[string]bool{})
+	if err != nil || len(tools) != 2 || tools[0].Def.Name != "mcp_list_resources" {
+		t.Fatalf("%v %v", tools, err)
+	}
+	if out, err := tools[1].Run(context.Background(), json.RawMessage(`{"server":"docs","uri":"docs://a.md"}`)); out != "alpha" || err != nil {
+		t.Errorf("read: %q %v", out, err)
+	}
+	if _, err := tools[1].Run(context.Background(), json.RawMessage(`{"server":"docs","uri":"docs://b.md"}`)); err == nil {
+		t.Error("unknown resource")
+	}
+}

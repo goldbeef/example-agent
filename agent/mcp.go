@@ -16,6 +16,7 @@ import (
 )
 
 // MCP client: starts an MCP server as a child process and talks JSON-RPC 2.0 to it over stdin/stdout,
+// or connects to a remote one over HTTP (mcp_http.go). Over stdio:
 // one JSON message per line (the stdio transport). Only what tools need is implemented: the
 // initialize handshake, tools/list, tools/call, cancellation, and answering the server's ping.
 // See "MCP" in docs/implementation.md.
@@ -76,6 +77,8 @@ type MCPClient struct {
 	Protocol      string   // the protocol version agreed on
 	Capabilities  []string // what the server declared (tools, resources, prompts, …), sorted
 	Instructions  string   // optional usage notes the server sends in initialize
+
+	http *mcpHTTP // set for a remote server (Streamable HTTP); the fields below are for stdio
 
 	cmd       *exec.Cmd
 	stdin     io.WriteCloser
@@ -158,12 +161,15 @@ func (c *MCPClient) initialize(ctx context.Context) error {
 	if _, ok := res.Capabilities["tools"]; !ok {
 		return errors.New("server offers no tools")
 	}
-	c.Protocol, c.ServerName, c.ServerVersion = res.ProtocolVersion, res.ServerInfo.Name, res.ServerInfo.Version
-	c.Instructions = res.Instructions
+	var caps []string
 	for k := range res.Capabilities {
-		c.Capabilities = append(c.Capabilities, k)
+		caps = append(caps, k)
 	}
-	sort.Strings(c.Capabilities)
+	sort.Strings(caps)
+	c.mu.Lock() // a remote server's session can be renewed while other calls run
+	c.Protocol, c.ServerName, c.ServerVersion = res.ProtocolVersion, res.ServerInfo.Name, res.ServerInfo.Version
+	c.Instructions, c.Capabilities = res.Instructions, caps
+	c.mu.Unlock()
 	return c.notify("notifications/initialized", nil)
 }
 
@@ -276,6 +282,9 @@ func mcpResultText(raw json.RawMessage) (string, bool, error) {
 // call sends a request and waits for its response, the context, or the server's exit.
 // If ctx ends first, the server is told to cancel the request.
 func (c *MCPClient) call(ctx context.Context, method string, params any) (json.RawMessage, error) {
+	if c.http != nil {
+		return c.httpCall(ctx, method, params)
+	}
 	c.mu.Lock()
 	if c.readErr != nil {
 		c.mu.Unlock()
@@ -316,6 +325,11 @@ func (c *MCPClient) call(ctx context.Context, method string, params any) (json.R
 }
 
 func (c *MCPClient) notify(method string, params any) error {
+	if c.http != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), mcpStartTimeout)
+		defer cancel()
+		return c.httpNotify(ctx, method, params)
+	}
 	return c.send(rpcMessage{JSONRPC: "2.0", Method: method, Params: params})
 }
 
@@ -385,6 +399,10 @@ func (c *MCPClient) err() error {
 // Close shuts the server down: close its stdin (a well-behaved server exits on EOF), wait briefly,
 // then kill its process group.
 func (c *MCPClient) Close() {
+	if c.http != nil {
+		c.http.close(c.protocol())
+		return
+	}
 	_ = c.stdin.Close()
 	select {
 	case <-c.exited:
@@ -398,7 +416,7 @@ func (c *MCPClient) Close() {
 	c.stopProc()
 }
 
-// Exited reports whether the server process has ended.
+// Exited reports whether the server process has ended (never, for a remote server).
 func (c *MCPClient) Exited() bool {
 	select {
 	case <-c.exited:

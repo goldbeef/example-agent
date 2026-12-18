@@ -40,7 +40,7 @@ func runMCPInfo(root string, taken map[string]bool, readLine func(prompt string)
 // printMCPServer describes one server and its tools.
 func printMCPServer(w io.Writer, srv mcpServer, taken map[string]bool) {
 	if srv.err != nil {
-		fmt.Fprintf(w, "%s: failed: %v\n  command:       %s\n", srv.name, srv.err, commandLine(srv.config))
+		fmt.Fprintf(w, "%s: failed: %v\n  %-14s %s\n", srv.name, srv.err, whereLabel(srv.config), commandLine(srv.config))
 		return
 	}
 	c := srv.client
@@ -53,7 +53,7 @@ func printMCPServer(w io.Writer, srv mcpServer, taken map[string]bool) {
 	if status != "" {
 		fmt.Fprintf(w, "  status:        %s\n", status)
 	}
-	fmt.Fprintf(w, "  command:       %s\n", commandLine(srv.config))
+	fmt.Fprintf(w, "  %-14s %s\n", whereLabel(srv.config), commandLine(srv.config))
 	caps := strings.Join(c.Capabilities, ", ")
 	if len(c.Capabilities) > 1 {
 		caps += " (only tools are used)"
@@ -194,4 +194,12 @@ func firstLine(s string) string {
 		s = s[:i]
 	}
 	return strings.TrimSpace(s)
+}
+
+// whereLabel names the line that says where the server is: its command, or its URL.
+func whereLabel(s agent.MCPServerConfig) string {
+	if s.Remote() {
+		return "url:"
+	}
+	return "command:"
 }

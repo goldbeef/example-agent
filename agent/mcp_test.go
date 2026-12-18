@@ -415,8 +415,28 @@ func TestLoadMCPConfig(t *testing.T) {
 		t.Errorf("cfg = %+v, err = %v", cfg, err)
 	}
 	os.WriteFile(path, []byte(`{"mcpServers":{"a":{}}}`), 0o644)
-	if _, err := LoadMCPConfig(path); err == nil || !strings.Contains(err.Error(), `"a" has no command`) {
+	if _, err := LoadMCPConfig(path); err == nil || !strings.Contains(err.Error(), `"a": has no command`) {
 		t.Errorf("no command: %v", err)
+	}
+	for cfg, want := range map[string]string{
+		`{"type":"http"}`:                                  "has no url",
+		`{"type":"sse","url":"https://x/sse"}`:             "Streamable HTTP",
+		`{"type":"ws","url":"https://x"}`:                  "unknown type",
+		`{"command":"x","url":"https://x/mcp"}`:            "both command and url",
+		`{"type":"stdio","url":"https://x/mcp"}`:           "has no command",
+		`{"url":"https://x/mcp"}`:                          "",
+		`{"type":"streamable-http","url":"https://x/mcp"}`: "",
+	} {
+		os.WriteFile(path, []byte(`{"mcpServers":{"a":`+cfg+`}}`), 0o644)
+		c, err := LoadMCPConfig(path)
+		switch {
+		case want == "" && err != nil:
+			t.Errorf("%s: %v", cfg, err)
+		case want == "" && !c.Servers["a"].Remote():
+			t.Errorf("%s should be remote", cfg)
+		case want != "" && (err == nil || !strings.Contains(err.Error(), want)):
+			t.Errorf("%s: got %v, want %q", cfg, err, want)
+		}
 	}
 	os.WriteFile(path, []byte(`{not json`), 0o644)
 	if _, err := LoadMCPConfig(path); err == nil {

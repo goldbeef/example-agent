@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -48,9 +50,9 @@ func launchMCP(root string, readLine func(prompt string) (string, error)) (serve
 		return nil, "none (configure servers in " + agent.MCPConfigFile + ")", close, nil
 	}
 
-	fmt.Printf("This workspace configures MCP servers (%s). Starting them runs:\n", agent.MCPConfigFile)
+	fmt.Printf("This workspace configures MCP servers (%s). Starting them:\n", agent.MCPConfigFile)
 	for _, n := range names {
-		fmt.Printf("    %s: %s\n", n, commandLine(cfg.Servers[n]))
+		fmt.Printf("    %s: %s\n", n, serverAction(cfg.Servers[n]))
 	}
 	if ans, _ := readLine("  Start them? [y/N] "); !strings.EqualFold(ans, "y") {
 		return nil, "not started (declined)", close, nil
@@ -65,6 +67,22 @@ func launchMCP(root string, readLine func(prompt string) (string, error)) (serve
 		go func(i int) {
 			defer wg.Done()
 			srv := &servers[i]
+			if srv.config.Remote() {
+				url, headers, err := agent.MCPRemote(srv.config, os.LookupEnv)
+				if err != nil {
+					srv.err = err
+					return
+				}
+				// No process, so nothing to restart: the client renews an expired session itself.
+				if srv.client, srv.err = agent.ConnectMCP(context.Background(), srv.name, url, headers); srv.err != nil {
+					return
+				}
+				srv.server = agent.NewMCPServer(srv.client, func(context.Context) (*agent.MCPClient, error) {
+					return nil, errors.New("a remote server is not restarted")
+				})
+				srv.tools, srv.err = srv.client.ListTools(context.Background())
+				return
+			}
 			env, err := agent.MCPEnv(srv.config, os.LookupEnv, os.Environ())
 			if err != nil {
 				srv.err = err
@@ -158,7 +176,28 @@ func printRestart(server string, done bool, err error) {
 }
 
 func commandLine(s agent.MCPServerConfig) string {
+	if s.Remote() {
+		return s.URL // as written in mcp.json: ${VAR} not resolved, so no secrets
+	}
 	return strings.Join(append([]string{s.Command}, s.Args...), " ")
+}
+
+// serverAction says what starting a server does, for the question before starting: run a command,
+// or connect to a URL. Header names are shown, their values (tokens) never.
+func serverAction(s agent.MCPServerConfig) string {
+	if !s.Remote() {
+		return "run " + commandLine(s)
+	}
+	out := "connect to " + s.URL
+	if len(s.Headers) > 0 {
+		var names []string
+		for k := range s.Headers {
+			names = append(names, k)
+		}
+		sort.Strings(names)
+		out += " (sending headers " + strings.Join(names, ", ") + ")"
+	}
+	return out
 }
 
 // confirmMCP shows exactly which MCP tool will run with which arguments.

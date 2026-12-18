@@ -18,10 +18,14 @@ import (
 const MCPConfigFile = ".agent/mcp.json"
 
 // MCPServerConfig is one entry of "mcpServers" (the same shape Claude Desktop and Claude Code use).
+// A local server has a command; a remote one has a url (see "Remote servers over HTTP").
 type MCPServerConfig struct {
+	Type        string            `json:"type"` // "stdio" (default with command) or "http" (default with url)
 	Command     string            `json:"command"`
 	Args        []string          `json:"args"`
 	Env         map[string]string `json:"env"`
+	URL         string            `json:"url"`
+	Headers     map[string]string `json:"headers"`
 	Tools       []string          `json:"tools"`        // optional: only offer these tools
 	AutoApprove []string          `json:"auto_approve"` // optional: tools that run without asking
 }
@@ -55,11 +59,71 @@ func LoadMCPConfig(path string) (MCPConfig, error) {
 		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
 	for name, s := range cfg.Servers {
-		if s.Command == "" {
-			return cfg, fmt.Errorf("%s: server %q has no command", path, name)
+		if err := s.check(); err != nil {
+			return cfg, fmt.Errorf("%s: server %q: %w", path, name, err)
 		}
 	}
 	return cfg, nil
+}
+
+// Remote reports whether the server is reached over HTTP rather than started as a process.
+func (s MCPServerConfig) Remote() bool {
+	return s.Type == "http" || s.Type == "streamable-http" || (s.Type == "" && s.URL != "")
+}
+
+func (s MCPServerConfig) check() error {
+	switch s.Type {
+	case "", "stdio", "http", "streamable-http":
+	case "sse":
+		return errors.New(`the old HTTP+SSE transport ("type": "sse") is not supported; use the server's Streamable HTTP endpoint ("type": "http"), often the same address ending in /mcp instead of /sse`)
+	default:
+		return fmt.Errorf("unknown type %q (use \"stdio\" or \"http\")", s.Type)
+	}
+	switch {
+	case s.Command != "" && s.URL != "":
+		return errors.New("has both command and url; a server is either started (command) or reached over HTTP (url)")
+	case s.Remote() && s.URL == "":
+		return errors.New("has no url")
+	case !s.Remote() && s.Command == "":
+		return errors.New("has no command")
+	}
+	return nil
+}
+
+// MCPRemote resolves a remote server's url and headers, with ${VAR} taken from getenv. A ${VAR} that
+// is not set is an error, as in MCPEnv. The url must be https, or plain http to this machine.
+func MCPRemote(s MCPServerConfig, getenv func(string) (string, bool)) (string, map[string]string, error) {
+	url, err := expandVars(s.URL, getenv)
+	if err != nil {
+		return "", nil, fmt.Errorf("url: %w", err)
+	}
+	if err := checkMCPURL(url); err != nil {
+		return "", nil, err
+	}
+	headers := map[string]string{}
+	for k, v := range s.Headers {
+		if headers[k], err = expandVars(v, getenv); err != nil {
+			return "", nil, fmt.Errorf("header %s: %w", k, err)
+		}
+	}
+	return url, headers, nil
+}
+
+// expandVars replaces ${VAR} with its value from getenv; any VAR that is not set is an error.
+func expandVars(s string, getenv func(string) (string, bool)) (string, error) {
+	var missing []string
+	out := envRef.ReplaceAllStringFunc(s, func(ref string) string {
+		name := envRef.FindStringSubmatch(ref)[1]
+		val, ok := getenv(name)
+		if !ok {
+			missing = append(missing, name)
+		}
+		return val
+	})
+	if len(missing) > 0 {
+		return "", fmt.Errorf("%s is not set", strings.Join(missing, ", "))
+	}
+	return out, nil
 }
 
 var envRef = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)\}`)
@@ -75,17 +139,9 @@ func MCPEnv(s MCPServerConfig, getenv func(string) (string, bool), base []string
 	}
 	sort.Strings(keys)
 	for _, k := range keys {
-		var missing []string
-		v := envRef.ReplaceAllStringFunc(s.Env[k], func(ref string) string {
-			name := envRef.FindStringSubmatch(ref)[1]
-			val, ok := getenv(name)
-			if !ok {
-				missing = append(missing, name)
-			}
-			return val
-		})
-		if len(missing) > 0 {
-			return nil, fmt.Errorf("env %s: %s is not set", k, strings.Join(missing, ", "))
+		v, err := expandVars(s.Env[k], getenv)
+		if err != nil {
+			return nil, fmt.Errorf("env %s: %w", k, err)
 		}
 		env = append(env, k+"="+v)
 	}

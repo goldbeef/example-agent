@@ -18,7 +18,7 @@ example-agent/
 │   ├── memory.go       # Long-term memory: remember / recall tools + loading at startup
 │   ├── plan.go         # update_plan: the task checklist
 │   ├── skills.go       # Skills: descriptions in the prompt, load_skill on demand
-│   ├── mcp.go          # MCP client (stdio JSON-RPC) + mcp_tools.go: config, MCP tools → agent tools
+│   ├── mcp.go          # MCP client (stdio JSON-RPC; mcp_http.go: Streamable HTTP) + mcp_tools.go: config, MCP tools → agent tools
 │   ├── session.go      # Session persistence: save / restore the history
 │   ├── sessions.go     # One file per session: list, latest, prune, migrate
 │   ├── context.go      # Context management: keep the history within a token budget
@@ -590,7 +590,7 @@ A skill is **instructions**, not data: the model is told to follow it. That is d
 
 ## MCP: tools from external servers
 
-> Status: implemented (stdio transport, tools). Usage: README, "MCP servers".
+> Status: implemented (stdio and Streamable HTTP transports, tools). Usage: README, "MCP servers".
 
 **Problem.** Every tool the agent has is compiled in. To let it create a GitHub issue or query a database, someone has to write Go code. The Model Context Protocol (MCP) is the common answer: a **server** exposes tools over a small JSON-RPC protocol, and any agent that speaks MCP (a **client**) can use them without code changes. Supporting MCP makes this agent a client.
 
@@ -605,7 +605,7 @@ example-agent (MCP client) ── stdin/stdout, JSON-RPC ──▶ MCP server pr
 
 | In | Out (for now) | Why |
 | --- | --- | --- |
-| **stdio** transport: the agent starts the server as a child process | Streamable HTTP (remote servers) | stdio covers local servers, needs no auth, and is the simplest way to learn the protocol; HTTP adds sessions, SSE and OAuth |
+| **stdio** transport: the agent starts the server as a child process | Streamable HTTP (remote servers) | stdio covers local servers, needs no auth, and is the simplest way to learn the protocol; HTTP adds sessions, SSE and OAuth. Added later, without OAuth: see "Remote servers over HTTP" |
 | **tools** (`tools/list`, `tools/call`) | resources, prompts, sampling, elicitation, roots | Tools are what the agent loop can use directly; the rest needs new UI or a second model loop |
 | Tool list read once at startup | `notifications/tools/list_changed` | A fixed tool list keeps the system prompt + tools prefix stable for prompt caching |
 
@@ -705,6 +705,70 @@ The first start is unchanged: a server that fails at startup is reported and its
 
 **Testing.** Unit tests with the fake server: a crash during a call gives an error that says it was not retried, the next call starts a new process and succeeds; the restart limit; a failed restart; no restart after `Close`; cancelling during a restart. Real run: start the agent with the MySQL server, kill that server process, ask for a query, and check that the agent restarts the server and answers.
 
+### Remote servers over HTTP
+
+**Problem.** Only servers the agent can start as a local process could be used. Many servers run elsewhere: a team's internal service, a vendor's hosted server, or a local server that only listens on a port. They speak MCP over HTTP.
+
+**Transport: Streamable HTTP** (protocol 2025-03-26 and later), the current standard:
+
+- One URL (the "MCP endpoint", often ending in `/mcp`). Every client message is an HTTP `POST` of one JSON-RPC message, with `Accept: application/json, text/event-stream`.
+- For a request, the server answers either with one JSON object (`Content-Type: application/json`) or with a Server-Sent Events stream (`text/event-stream`) whose events carry JSON-RPC messages; the response to our request is one of them, and the stream may also carry notifications and server requests (such as `ping`) first.
+- For a notification the server answers `202 Accepted` with no body.
+- The server may assign a session in the `initialize` response (`Mcp-Session-Id` header). The client sends it back on every later request; when the server answers `404` to a request with a session, the session is gone and the client must initialize again. When done, the client sends `DELETE` with the session id.
+- After `initialize`, every request carries `MCP-Protocol-Version: <agreed version>`.
+
+**Not supported, and why:**
+
+| Left out | Why |
+| --- | --- |
+| The old HTTP+SSE transport (2024-11-05, `"type": "sse"`) | Replaced by Streamable HTTP in 2025; servers that still offer it usually offer the new one too, often at `/mcp` instead of `/sse`. A config with `"type": "sse"` gets an error saying so, rather than a confusing failure |
+| OAuth (the authorization flow in the spec) | Needs a browser, a local redirect listener, dynamic client registration and token storage: a feature of its own. Servers that take a static token (API key, personal access token) work through `headers`. A `401` gets an error that says this |
+| The `GET` stream for server-initiated messages, and resuming a broken stream (`Last-Event-ID`) | Only needed for notifications and requests the server sends on its own (list changes, sampling). We only use tools, read the tool list once, and answer `ping` inside the response stream |
+| Batching | Removed from the protocol in 2025-06-18 |
+
+**Configuration** (same shape as Claude Code):
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+    }
+  }
+}
+```
+
+- `"type": "http"` with `url`, or just `url` (then `http` is assumed). `"type": "streamable-http"` is accepted as a synonym. A server has either `command` or `url`, never both.
+- `headers` are sent with every request. `${VAR}` is taken from your environment, in `headers` and in `url`, exactly like `env` for local servers: tokens stay out of the file, and a `${VAR}` that is not set stops that server from starting.
+- `tools` and `auto_approve` work the same as for local servers.
+
+**Security.**
+
+| Risk | Decision |
+| --- | --- |
+| Tokens and tool arguments sent in clear text | `https` is required. Plain `http` is allowed only for `localhost`, `127.0.0.1` and `::1`, where nothing crosses the network |
+| A redirect carries headers (an API key in a custom header) to another host | Redirects are not followed. A `3xx` is an error that names the target, so you can put the right URL in `mcp.json` |
+| Connecting sends your tool arguments (file contents, SQL, …) to someone else's server | The startup question shows the URL (`docs: connect to https://mcp.example.com/mcp`); header **names** are shown, never their values |
+| A huge or endless response | Each response is limited (like a stdio line, 16 MB); calls keep their timeouts (60 s per call, 30 s for the handshake) |
+| The HTTP proxy | The usual `HTTPS_PROXY` / `NO_PROXY` environment variables apply |
+
+**How it works.** `MCPClient` gets a second transport. Everything above it (`initialize`, `ListTools`, `CallTool`, the text conversion, the protocol checks) is shared; only sending a request, sending a notification and closing differ:
+
+| | stdio | HTTP |
+| --- | --- | --- |
+| Send a request | Write a line; a reader goroutine matches the response by id | `POST`; read the JSON body, or read the SSE stream until the response with our id |
+| Server requests (`ping`) | Answered on stdin | Answered with a `POST` of the response |
+| Cancel (Ctrl+C) | `notifications/cancelled` | The HTTP request is aborted, and `notifications/cancelled` is sent (best effort) |
+| Close | Close stdin, then kill the process group | `DELETE` the session, if there is one |
+| Restart | When the process exited (see above) | Not needed: there is no process. A `404` for an expired session starts a new session and sends the request again, once. Repeating is safe here, because the server did not accept the request |
+| Server log | `.agent/mcp-<name>.log` | None (the log is on the server's side) |
+
+A server that does not answer, or answers with an HTTP error, fails that call with the status and the start of the body; the next call tries again.
+
+**Testing.** Unit tests run against an `httptest` server that speaks Streamable HTTP: JSON and SSE answers, a `ping` inside the stream, sessions (`Mcp-Session-Id`, `DELETE` on close, a `404` that forces a new session), `401`, redirects, refused plain `http` to a remote host, headers with `${VAR}`, and Ctrl+C during a call. The real check uses the reference server `@modelcontextprotocol/server-everything` started in its Streamable HTTP mode, through the CLI and a model.
+
 ### Inspecting servers: `-mcp`
 
 **Problem.** The banner only says `prometheus (6 tools)`. To see what a server is (name, version, protocol), what it supports, and what each tool takes, one had to speak the protocol by hand. The client already has all of it after the handshake and `tools/list`; it just was not shown.
@@ -747,16 +811,18 @@ Design choices:
 | File | Content |
 | --- | --- |
 | `agent/mcp.go` | `MCPClient`: start the process, JSON-RPC over stdio, `initialize`, `ListTools`, `CallTool`, `Close` |
+| `agent/mcp_http.go` | The Streamable HTTP transport: `ConnectMCP`, POST with JSON or SSE answers, sessions, URL check |
 | `agent/mcp_tools.go` | Config loading (`${VAR}` expansion), name cleaning, turning MCP tools into `Tool`s, result conversion |
 | `mcp_cli.go` | Startup question and parallel start (`launchMCP`), banner line, confirmation display for `mcp__*` tools, closing servers on exit |
 | `mcp_info.go` | `-mcp`: prints server metadata and tools |
 
-The eval runner does not start MCP servers: evals must not depend on external processes or the network.
+The eval runner does not start or connect to MCP servers: evals must not depend on external processes or the network. Cases use scripted fakes instead.
 
 ### Testing
 
 - **Unit tests with a fake server.** The test binary doubles as an MCP server: when started with a special environment variable it speaks the protocol on stdin/stdout (a few tools, one that errors, one that sleeps, one that pings the client). No Node or network needed. Covered: handshake, paging in `tools/list`, calls, `isError`, content conversion, cancellation sending `notifications/cancelled`, server-to-client `ping`, a crashing server, name cleaning and collisions, `${VAR}` expansion, API keys removed from the environment.
 - **Real run.** With `@modelcontextprotocol/server-everything` (via `npx`) and gpt-5.1: the model calls one of its tools through the agent, with confirmation.
+- **HTTP.** Unit tests against an `httptest` server (see "Remote servers over HTTP"). Real run against a small server built on the official MCP Go SDK (v1.9.1), which answers with SSE streams and requires a bearer token: `-mcp` showed it (protocol 2025-11-25); a wrong token gave the 401 message; gpt-5.1 called its tool and answered correctly; after the server was restarted mid-run (all sessions lost), the next call started a new session and succeeded.
 
 ## How long-term memory works
 
@@ -1005,7 +1071,7 @@ Two holes were listed under known limitations. Both let something the user never
 
 ## Known limitations
 
-- MCP: only local servers over stdio, only tools, and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup. A server that exits is restarted on the next call, at most 3 times in 10 minutes; the call during which it exited is not retried.
+- MCP: local servers over stdio and remote ones over Streamable HTTP (no OAuth: static tokens in `headers` only; not the old HTTP+SSE transport); only tools, and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup. A server that exits is restarted on the next call, at most 3 times in 10 minutes; the call during which it exited is not retried.
 - Only the 50 most recently used sessions are kept.
 - Session files contain file contents the agent read; don't commit them (`.agent/` is in `.gitignore`).
 - Token counts are estimates, so compaction may trigger a little early or late. Ollama's default context is 4096 tokens and silently cuts off anything beyond it: start it with a larger `OLLAMA_CONTEXT_LENGTH` and set `LLM_CONTEXT_TOKENS` to match.

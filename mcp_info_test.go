@@ -73,3 +73,19 @@ func TestPrintMCPServer(t *testing.T) {
 		t.Errorf("failed server: %q", out.String())
 	}
 }
+
+func TestServerAction(t *testing.T) {
+	local := agent.MCPServerConfig{Command: "npx", Args: []string{"-y", "srv"}}
+	if got := serverAction(local); got != "run npx -y srv" {
+		t.Errorf("local: %q", got)
+	}
+	remote := agent.MCPServerConfig{Type: "http", URL: "https://mcp.example.com/mcp",
+		Headers: map[string]string{"X-Key": "${KEY}", "Authorization": "Bearer secret-value"}}
+	got := serverAction(remote)
+	if got != "connect to https://mcp.example.com/mcp (sending headers Authorization, X-Key)" {
+		t.Errorf("remote: %q", got)
+	}
+	if strings.Contains(got, "secret") || whereLabel(remote) != "url:" || whereLabel(local) != "command:" {
+		t.Errorf("header values must never be shown: %q", got)
+	}
+}

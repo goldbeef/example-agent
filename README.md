@@ -214,7 +214,7 @@ Unrelated tasks don't load it. If the agent misses a skill it should have used, 
 
 ## MCP servers
 
-The agent is an MCP client: tools from [Model Context Protocol](https://modelcontextprotocol.io) servers become agent tools, without code changes. Local servers over stdio are supported (not remote HTTP servers), and only their tools (not resources or prompts). Design: [MCP](docs/implementation.md#mcp-tools-from-external-servers).
+The agent is an MCP client: tools from [Model Context Protocol](https://modelcontextprotocol.io) servers become agent tools, without code changes. Local servers (started over stdio) and remote ones (Streamable HTTP) are supported, and only their tools (not resources or prompts). Design: [MCP](docs/implementation.md#mcp-tools-from-external-servers).
 
 ### 1. Configure servers
 
@@ -245,22 +245,45 @@ Create `.agent/mcp.json` in the workspace. The format is the same as Claude Desk
 | `tools` (optional) | Offer only these tools. Every tool definition is sent with every request, so trimming a big server saves tokens |
 | `auto_approve` (optional) | Tools that run without asking. By default every MCP call is confirmed |
 
+**Remote servers** have a `url` instead of a `command`:
+
+```json
+{
+  "mcpServers": {
+    "docs": {
+      "type": "http",
+      "url": "https://mcp.example.com/mcp",
+      "headers": { "Authorization": "Bearer ${DOCS_TOKEN}" }
+    }
+  }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `type` | `"http"` (may be left out when there is a `url`) |
+| `url` | The server's MCP endpoint, often ending in `/mcp`. Must be `https`; plain `http` only to `localhost` |
+| `headers` (optional) | Sent with every request, typically a token. `${VAR}` is taken from your environment, as in `env` |
+
+`tools` and `auto_approve` work the same. Servers that need an OAuth login (a browser sign-in) are not supported; use one that accepts a token. The old `"type": "sse"` transport is not supported either; most servers offer Streamable HTTP at `/mcp` as well. Redirects are not followed, so a token never goes to another host.
+
 ### 2. Start the agent
 
-The agent shows the commands and asks before starting anything:
+The agent shows what it will run or connect to, and asks before starting anything (for remote servers, header names are shown, never their values):
 
 ```
-This workspace configures MCP servers (.agent/mcp.json). Starting them runs:
-    everything: npx -y @modelcontextprotocol/server-everything
+This workspace configures MCP servers (.agent/mcp.json). Starting them:
+    docs: connect to https://mcp.example.com/mcp (sending headers Authorization)
+    everything: run npx -y @modelcontextprotocol/server-everything
   Start them? [y/N] y
 File assistant started
   …
-  MCP:       everything (16 tools)
+  MCP:       docs (4 tools), everything (16 tools)
 ```
 
 A server that fails to start is reported with the reason, and the agent starts without it. Each server's own log output goes to `.agent/mcp-<name>.log`.
 
-If a server exits later (it crashed, its container stopped), the agent starts it again, with the same command, the next time one of its tools is called, and tells you (`🔄 MCP server mysql had exited; starting it again…`). The call during which it exited is not repeated, since it may have partly run; the model can call again. After 3 restarts within 10 minutes the agent gives up on that server for the rest of the run. `/mcp` shows how often a server was restarted.
+If a server exits later (it crashed, its container stopped), the agent starts it again, with the same command, the next time one of its tools is called, and tells you (`🔄 MCP server mysql had exited; starting it again…`). The call during which it exited is not repeated, since it may have partly run; the model can call again. After 3 restarts within 10 minutes the agent gives up on that server for the rest of the run. `/mcp` shows how often a server was restarted. A remote server has no process to restart; if it forgets the session (it was redeployed, for example), the agent starts a new session and sends the call again, which is safe because the server did not accept it.
 
 To see what the servers offer before using them, run `./bin/example-agent -mcp ~/my-project`. It starts them the same way (asking first), prints each server's name, version, protocol and capabilities, and every tool as the model will get it, then stops them. No model call:
 
@@ -295,7 +318,7 @@ The tools are named `mcp__<server>__<tool>`; the model picks them like any other
 
 ### Notes
 
-- **Trust.** `mcp.json` starts programs, which is why the agent always asks first; check it before saying yes in someone else's repository. The servers don't receive `LLM_API_KEY` / `OPENAI_API_KEY` unless you put them in `env`.
+- **Trust.** `mcp.json` starts programs and connects to servers that receive your tool arguments, which is why the agent always asks first; check it before saying yes in someone else's repository. The servers don't receive `LLM_API_KEY` / `OPENAI_API_KEY` unless you put them in `env`.
 - **Ctrl+C** during an MCP call cancels just that call; the server is told to stop it.
 - **Changes** to `mcp.json`, or tools a server adds later, take effect on the next start.
 - Evals never start MCP servers; cases use scripted fakes instead (see [Evals](#evals)).
@@ -339,6 +362,7 @@ Using it: start the agent and allow the MCP servers, then just ask ("which table
 │   ├── plan.go         # update_plan: the task checklist
 │   ├── skills.go       # Skills: list descriptions, load_skill on demand
 │   ├── mcp.go          # MCP client: JSON-RPC over stdio, handshake, tools/list, tools/call
+│   ├── mcp_http.go     # MCP over HTTP (Streamable HTTP): remote servers
 │   ├── mcp_tools.go    # mcp.json, MCP tools → agent tools
 │   ├── session.go      # Session persistence
 │   ├── context.go      # Context management: elide old tool outputs, summarize old turns
@@ -377,6 +401,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio, tools), line editing at the prompt, slash commands with a menu while typing.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio and HTTP, tools), line editing at the prompt, slash commands with a menu while typing.
 
 Ideas for later: running commands in a sandbox, more eval cases, MCP over HTTP, MCP resources and prompts.

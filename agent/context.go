@@ -34,7 +34,11 @@ Write a concise summary that lets the agent continue the work without the origin
 - what the user asked for, their preferences and decisions
 - files that were read, created or changed, and the important facts found in them
 - what is done and what is still open
-Leave out greetings and anything not needed to continue. Write in the language of the conversation.`
+Leave out greetings and anything not needed to continue. Write the summary in the same language as the transcript.`
+
+// The last sentence was measured (see "Summary language" in docs/implementation.md): "the language of
+// the conversation" gave German for a short English history in up to 6 of 16 runs, and "the language
+// the user writes in" was worse (Spanish); "the same language as the transcript" got 64 of 64 right.
 
 // estimateTokens guesses the token count of the history.
 // If the last API response reported real usage, it starts from that and only estimates messages added since.

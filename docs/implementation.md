@@ -267,7 +267,7 @@ So the console interface becomes `Loop(prompt, handle)` for the task prompt plus
 
 **Results** (gpt-5.1, 2026-12-20). A three-step task with `update_plan`, then `/plan` showed the finished checklist again. With 2 turns, `/compact keep …` elided the file contents (~13,209 → ~2,269 tokens) and said the summary step had nothing to do. With 3 turns, the oldest one was summarized; a codename given only in that turn, with `/compact keep the codename`, was in the summary and the model answered it afterwards. `/usage` showed the drop and counted the summarizing call. `/clear` reset the counters and the plan; `-r <old id>` brought the old session back. `/logout` without OAuth servers said there is nothing to sign out of; signing out of a real OAuth server is covered by the unit tests against the fake authorization server (token removed from the file and the connection, refresh and access token revoked, the "you signed out" error).
 
-Found on the way, not changed here: with a very short history, the summarizer sometimes writes in another language (German, for an English conversation), with or without the extra instructions. The prompt says "Write in the language of the conversation"; with only a line or two to go on, the model does not always follow it.
+Found on the way: with a very short history, the summarizer sometimes wrote in another language (German, for an English conversation), with or without the extra instructions. Fixed afterwards, see "Summary language".
 
 ## Observability: token usage and logs
 
@@ -1156,6 +1156,30 @@ Design choices:
 Nested archives are normal: a later summary can cover an earlier summary or an elided placeholder. The originals of those are already in earlier lines of the archive, so nothing is lost.
 
 The `Agent` does not know about files: it calls an `Archive` callback, and `main.go` points it at the session's archive file. A resumed session keeps appending to the same archive.
+
+### Summary language
+
+**Problem.** Found while testing `/compact`: with a very short history the summary sometimes came out in another language. A probe (not committed) summarized the same two messages 12 times with gpt-5.1: an English exchange (`For this conversation only, our codename is BLUE-HERON … just reply OK` / `OK`) gave **3 German summaries out of 12**; the same exchange in Chinese gave 12/12 Chinese. A summary in the wrong language is not harmless: it replaces the original messages, so the model reads it on every later turn and may start answering in that language.
+
+**Cause.** The only instruction was the last sentence of the system prompt: "Write in the language of the conversation". The summarizer's own conversation is an English system prompt plus a block of `[user]`/`[assistant]` lines, so "the conversation" is ambiguous; with only a line or two of history, the model sometimes picks neither.
+
+**First attempt, rejected by measurement.** The plan was to name the source ("write in the language the user writes in, their `[user]` messages, never another one") and to repeat it after the transcript. The probe gave **24 of 24 wrong** for the English exchange (22 Spanish, 2 German). Telling the model about "the user's language" made it pick some other language.
+
+**Measured instead.** The probe sent the same request directly, 16 runs per wording and conversation. Two extra conversations were added: a Chinese question with a long English tool output (`read_file` of Go code) and a Chinese answer, and the same in English. This is the usual case in this project.
+
+| Last sentence of the system prompt | English, short | Chinese, short | Chinese + English code | English + code |
+| --- | --- | --- | --- | --- |
+| "Write in the language of the conversation." (old) | 10/16 (6 German) | 16/16 | 16/16 | 16/16 |
+| none | 16/16 | 13/16 (3 English) | 16/16 | 16/16 |
+| "Write the summary in the language the user writes in." | 1/16 (13 Spanish, 2 German) | 16/16 | 16/16 | 16/16 |
+| **"Write the summary in the same language as the transcript."** | **16/16** | **16/16** | **16/16** | **16/16** |
+| the same, transcript wrapped in `<transcript>` tags | 16/16 | 16/16 | – | – |
+
+**Design.** The last sentence is now "Write the summary in the same language as the transcript." Nothing else changes: no reminder after the transcript, no tags. With the final prompt, with and without `/compact` instructions appended (`summarizerPrompt`), the probe got 128/128 right. End to end, `/compact` in the agent (4 English sessions where the codename was only in the summarized turn, 1 Chinese one) wrote every summary in the session's language, and the model answered the codename from it afterwards.
+
+Detecting the language in code (counting CJK characters, say) was rejected: it cannot tell English from German, and the model gets it right when the wording points at the text it is given.
+
+**Lesson.** A prompt fix that "obviously" helps can make things much worse; the probe took a minute and caught it. A unit test checks that the summarizer request carries the sentence, so a later edit cannot drop it without notice. The model's language behavior itself is checked only by the probe, which is not part of `go test` (it costs API calls).
 
 ## Security fixes: symlinks and memory writes
 

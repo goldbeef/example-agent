@@ -38,6 +38,9 @@ func TestCompactForced(t *testing.T) {
 	if err != nil || !r.Elided || r.Summarized != 11 || r.After >= r.Before {
 		t.Fatalf("Compact = %+v, err=%v", r, err)
 	}
+	if !strings.Contains(system, "Write the summary in the same language as the transcript.\n") {
+		t.Errorf("the summarizer must be told to keep the transcript's language: %q", system)
+	}
 	if calls != 1 || !strings.Contains(system, "asked to keep the following, wherever these messages mention it: the list of failing tests\n") {
 		t.Errorf("calls=%d, summarizer prompt ends %q", calls, system[max(0, len(system)-80):])
 	}

@@ -55,7 +55,7 @@ func comp(c *commands, line string) []suggestion {
 func TestComplete(t *testing.T) {
 	c := testCommands(&strings.Builder{})
 	all, _ := c.complete("/")
-	if got := texts(all); got != "/help /mcp /skills /exit /changelog /mysql" {
+	if got := texts(all); got != "/help /usage /compact /plan /clear /mcp /logout /skills /exit /changelog /mysql" {
 		t.Errorf("/ → %s", got)
 	}
 	// Every entry says what it does; skills show their own description.
@@ -83,7 +83,7 @@ func TestComplete(t *testing.T) {
 
 func TestMenuDescriptionIsShort(t *testing.T) {
 	c := &commands{skills: []agent.Skill{{Name: "long", Description: strings.Repeat("很长的说明", 30) + "\nsecond line"}}}
-	d := comp(c, "/l")[0].Description
+	d := comp(c, "/lon")[0].Description
 	if n := len([]rune(d)); n > len("skill: ")+61 || strings.Contains(d, "\n") || !strings.HasSuffix(d, "…") {
 		t.Errorf("description %q (%d runes)", d, n)
 	}

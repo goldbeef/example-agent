@@ -237,6 +237,38 @@ So the console interface becomes `Loop(prompt, handle)` for the task prompt plus
 
 **Testing.** Unit tests for the plain console's loop and for the suggestions (descriptions, filtering, nothing for paths). End to end in a pseudo-terminal: the menu and selection, Chinese editing, a real task with a confirmation, Ctrl+C at a confirmation and during a task, Ctrl+D and Ctrl+C at the prompt, the window title left alone; plus a real `/changelog` run against gpt-5.1.
 
+## More slash commands: `/usage`, `/compact`, `/plan`, `/clear`, `/logout`
+
+**Problem.** Some things could only be done by restarting, or not at all: seeing how full the context is (the usage line after a task shows tokens spent, not what is left), compacting before a long task instead of waiting for the automatic 75% trigger, looking at the plan again after it scrolled away, starting over without quitting, and signing out of a remote MCP server (the README said to edit the token file by hand).
+
+**Commands.** All run locally; only `/compact` calls the model.
+
+| Command | Effect |
+| --- | --- |
+| `/usage` | Tokens and model calls since the agent started (or since `/clear`), with the cost when prices are set; how full the context is (estimate against the budget, and where compaction starts); how many messages the session holds and how much of the context long-term memory takes |
+| `/compact [what to keep]` | Compacts now, whatever the size: the same two steps as automatic compaction (elide old tool outputs, then summarize all but the last 2 turns), with the same archive. Text after the command is added to the summarizer's instructions, e.g. `/compact keep the list of failing tests`. Ctrl+C cancels it, like a task |
+| `/plan` | Shows the latest plan from `update_plan` as the same checklist, or says there is none |
+| `/clear` | Starts a new, empty session with a new id. The old session is already saved (after every turn), so the message says how to get it back: `-r <old id>`. Token counts and the plan start over too |
+| `/logout [server]` | Signs out of a remote MCP server: the token is removed from the token file and from the running connection, and revoked at the authorization server when it offers a revocation endpoint (RFC 7009). Without a server name it lists the remote servers and whether each is signed in |
+
+**`/compact` details.** Automatic compaction does nothing below 75% of the budget; the manual one ignores the threshold. Step 1 still keeps the 3 newest tool outputs and short ones (eliding them saves little and the model may still need them); step 2 always runs if there are more than 2 user turns. If neither step changes anything (a fresh session), it says so and makes no model call. If only step 1 ran (2 turns or fewer), it says so, and that the text after `/compact` was not needed. The session is saved right after, so a restart does not bring the long history back. The extra instructions are put after the summarizer's own rules; they cannot remove those rules. They are worded as "keep this wherever these messages mention it; if they don't, leave it out without comment": the first wording ("Also keep: …") made the model add a line "Codename to keep: none was provided" when the thing was in the last 2 turns, which are kept anyway and not shown to the summarizer.
+
+**`/clear` details.** The agent keeps its system prompt (with skills and memory) and drops the rest of the history; nothing is deleted from disk. The archive of the new session goes to its own `<id>.archive.jsonl`. A session with no messages yet is not replaced (nothing to clear). This is `/clear` in Claude Code, too.
+
+**`/logout` details.**
+- Only servers signed in with OAuth have something to sign out of. A server with an `Authorization` header in `.agent/mcp.json` is reported as such (remove the header to stop sending it); a stdio server has no sign-in.
+- Revocation is best effort: the authorization server's metadata is fetched again for `revocation_endpoint`; the refresh token is revoked (that usually ends the access token too), then the access token. Failures are reported, and the local token is removed anyway. Without the endpoint the message says the token stays valid at the server until it expires.
+- After signing out, the server's tools fail with "you signed out of <server> with /logout; restart the agent to sign in again", rather than opening a sign-in in the middle of a task. The next start asks to sign in, as for a new server.
+- It works only on servers started in this run (the names come from them); with MCP not started, it says so.
+
+**Code.** `commands_session.go` has the handlers (`commands.go` only routes to them); what they need from the running program (the agent, the planner, the session id and store, prices, a way to run something cancellable) is passed in, so the handlers can be tested without a terminal. `agent.Agent` gains `ContextTokens()`, `SystemTokens()`, `Messages()`, `Compact(ctx, focus)` returning a `CompactResult` (the two steps are shared with automatic compaction, which passes a threshold check instead of "always") and `Reset()`. The CLI's "run with a context Ctrl+C cancels" became a function used by both tasks and `/compact`, and the archive path is looked up from the current session id on each write, so it follows `/clear`. `agent.MCPClient` gains `SignedIn()` and `Logout(ctx)`; the OAuth code gains `revoke`.
+
+**Testing.** Unit tests: forced compaction against a fake model server (elides, summarizes, adds the focus text, nothing to do on a fresh session, archive written); `Reset`; `/usage`, `/plan`, `/clear` output; logout against the fake OAuth server (token gone from file and connection, revocation request received with the refresh token, no endpoint, header-configured server); the error after logout. A real run against gpt-5.1: a few tasks, `/usage`, `/compact`, `/usage` again to see the drop, `/plan` after a multi-step task, `/clear` and `-r` back.
+
+**Results** (gpt-5.1, 2026-12-20). A three-step task with `update_plan`, then `/plan` showed the finished checklist again. With 2 turns, `/compact keep …` elided the file contents (~13,209 → ~2,269 tokens) and said the summary step had nothing to do. With 3 turns, the oldest one was summarized; a codename given only in that turn, with `/compact keep the codename`, was in the summary and the model answered it afterwards. `/usage` showed the drop and counted the summarizing call. `/clear` reset the counters and the plan; `-r <old id>` brought the old session back. `/logout` without OAuth servers said there is nothing to sign out of; signing out of a real OAuth server is covered by the unit tests against the fake authorization server (token removed from the file and the connection, refresh and access token revoked, the "you signed out" error).
+
+Found on the way, not changed here: with a very short history, the summarizer sometimes writes in another language (German, for an English conversation), with or without the extra instructions. The prompt says "Write in the language of the conversation"; with only a line or two to go on, the model does not always follow it.
+
 ## Observability: token usage and logs
 
 **Problem.** Two questions had no answer: *what did this cost?* and *what exactly did the agent do?* The screen shows tool names, but not how many model calls a task took, how many tokens each used, how long they took, or why a tool failed. Without that you cannot compare models, tune prompts or find where the money goes.
@@ -903,6 +935,7 @@ Design choices:
 | `agent/mcp_oauth.go` | OAuth sign-in: discovery, registration, PKCE, loopback callback, token refresh, `OAuthStore` |
 | `agent/mcp_resources.go` | Resources and prompts: list (paged), read, get; `mcp_list_resources` and `mcp_read_resource` |
 | `commands_mcp.go` | Prompts as `/<server>:<prompt>`, argument parsing, `@<server>:<uri>` attachments and their menu |
+| `commands_session.go` | `/usage`, `/compact`, `/plan`, `/clear`, and `/logout` for OAuth servers |
 | `agent/mcp_tools.go` | Config loading (`${VAR}` expansion), name cleaning, turning MCP tools into `Tool`s, result conversion |
 | `mcp_cli.go` | Startup question and parallel start (`launchMCP`), banner line, confirmation display for `mcp__*` tools, closing servers on exit |
 | `mcp_info.go` | `-mcp`: prints server metadata and tools |
@@ -1162,8 +1195,8 @@ Two holes were listed under known limitations. Both let something the user never
 
 ## Known limitations
 
-- MCP: local servers over stdio and remote ones over Streamable HTTP (with OAuth sign-in, or a token in `headers`; not the old HTTP+SSE transport); signing in again during a task is not supported (restart the agent); tools, resources and prompts (no subscriptions, change notifications or completions), and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup. A server that exits is restarted on the next call, at most 3 times in 10 minutes; the call during which it exited is not retried.
-- Only the 50 most recently used sessions are kept.
+- MCP: local servers over stdio and remote ones over Streamable HTTP (with OAuth sign-in, or a token in `headers`; not the old HTTP+SSE transport); signing in again during a task, or after `/logout`, is not supported (restart the agent); tools, resources and prompts (no subscriptions, change notifications or completions), and only servers that still speak the `initialize` handshake (protocol versions up to 2025-11-25; the 2026-07-28 revision dropped it). The tool list is read once at startup. A server that exits is restarted on the next call, at most 3 times in 10 minutes; the call during which it exited is not retried.
+- Only the 50 most recently used sessions are kept. The plan from `update_plan` is not saved with the session, so `/plan` is empty after a restart.
 - Session files contain file contents the agent read; don't commit them (`.agent/` is in `.gitignore`).
 - Token counts are estimates, so compaction may trigger a little early or late. Ollama's default context is 4096 tokens and silently cuts off anything beyond it: start it with a larger `OLLAMA_CONTEXT_LENGTH` and set `LLM_CONTEXT_TOKENS` to match.
 - A single task whose recent turns alone exceed the budget (for example, reading one huge file) cannot be compacted further.

@@ -21,6 +21,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -242,8 +243,8 @@ func main() {
 	}
 
 	// Before compaction replaces messages, keep the originals in <session>.archive.jsonl.
-	archivePath := sessions.ArchivePath(sessionID)
-	a.Archive = func(e agent.ArchiveEntry) error { return agent.AppendArchive(archivePath, e) }
+	// sessionID changes on /clear, so the path is looked up each time.
+	a.Archive = func(e agent.ArchiveEntry) error { return agent.AppendArchive(sessions.ArchivePath(sessionID), e) }
 
 	skillInfo := "none (add folders with a SKILL.md to " + agent.SkillsDir + ")"
 	if len(skills) > 0 {
@@ -284,8 +285,29 @@ func main() {
 		}
 	}()
 
-	// Slash commands (/help, /mcp, /skills, /<skill> <task>) are handled here, without a model call.
-	cmds := &commands{out: os.Stdout, skills: skills, mcp: mcpSet, builtinTools: builtinTools}
+	// Slash commands (/help, /usage, /mcp, /<skill> <task>, …) are handled here; only /compact and skills call the model.
+	saveSession := func() {
+		if err := a.SaveSession(sessions.Path(sessionID)); err != nil {
+			fmt.Println("failed to save session:", err)
+		} else if err := sessions.Prune(sessionID); err != nil {
+			fmt.Println("failed to prune old sessions:", err)
+		}
+	}
+	// runCancellable runs f with a context that Ctrl+C cancels (see the signal handler above).
+	runCancellable := func(f func(ctx context.Context)) {
+		ctx, cancel := context.WithCancel(context.Background())
+		mu.Lock()
+		cancelTask = cancel
+		mu.Unlock()
+		f(ctx)
+		mu.Lock()
+		cancelTask = nil
+		mu.Unlock()
+		cancel()
+	}
+	cmds := &commands{out: os.Stdout, skills: skills, mcp: mcpSet, builtinTools: builtinTools,
+		session: &sessionCommands{agent: a, planner: planner, prices: prices, sessions: sessions,
+			id: &sessionID, save: saveSession, cancellable: runCancellable}}
 	con.SetCompleter(cmds.complete)
 
 	// go-prompt (on a terminal) owns the prompt loop and calls handle once per line; it ends on
@@ -318,15 +340,9 @@ func main() {
 			input = expanded
 		}
 		streamed.Reset()
-		ctx, cancel := context.WithCancel(context.Background())
-		mu.Lock()
-		cancelTask = cancel
-		mu.Unlock()
-		reply, err := a.Run(ctx, input)
-		mu.Lock()
-		cancelTask = nil
-		mu.Unlock()
-		cancel()
+		var reply string
+		var err error
+		runCancellable(func(ctx context.Context) { reply, err = a.Run(ctx, input) })
 		switch {
 		case errors.Is(err, context.Canceled):
 			fmt.Println("\n  interrupted; the task stopped. Ask something else, or tell it to continue.")
@@ -344,11 +360,7 @@ func main() {
 			fmt.Println(usageLine(a.TaskUsage, a.SessionUsage, prices))
 		}
 		// Save after every turn, so Ctrl+C or a crash loses at most the turn in progress.
-		if err := a.SaveSession(sessions.Path(sessionID)); err != nil {
-			fmt.Println("failed to save session:", err)
-		} else if err := sessions.Prune(sessionID); err != nil {
-			fmt.Println("failed to prune old sessions:", err)
-		}
+		saveSession()
 		return false
 	}
 	fmt.Println()
@@ -393,11 +405,18 @@ func usageLine(task, session agent.Usage, p prices) string {
 		line += fmt.Sprintf(" (%s cached)", commas(task.Cached))
 	}
 	line += fmt.Sprintf(" · %s out", commas(task.Output))
-	if p.input > 0 || p.output > 0 {
-		cost := (float64(task.Input-task.Cached)*p.input + float64(task.Cached)*p.cached + float64(task.Output)*p.output) / 1e6
-		line += fmt.Sprintf(" · ~$%.4f", cost)
+	if c, ok := cost(task, p); ok {
+		line += fmt.Sprintf(" · ~$%.4f", c)
 	}
 	return line + fmt.Sprintf(" · session: %s tokens", commas(session.Total()))
+}
+
+// cost is the price of u in USD; ok is false when no prices are configured.
+func cost(u agent.Usage, p prices) (usd float64, ok bool) {
+	if p.input == 0 && p.output == 0 {
+		return 0, false
+	}
+	return (float64(u.Input-u.Cached)*p.input + float64(u.Cached)*p.cached + float64(u.Output)*p.output) / 1e6, true
 }
 
 // commas formats 12345 as "12,345".
@@ -444,8 +463,10 @@ func listSessions(store agent.SessionStore) {
 }
 
 // printPlan shows the agent's plan as a checklist each time it changes.
-func printPlan(steps []agent.PlanStep) {
-	fmt.Println("  📋 Plan")
+func printPlan(steps []agent.PlanStep) { printPlanTo(os.Stdout, steps) }
+
+func printPlanTo(w io.Writer, steps []agent.PlanStep) {
+	fmt.Fprintln(w, "  📋 Plan")
 	for _, s := range steps {
 		mark := "⬜"
 		switch s.Status {
@@ -454,7 +475,7 @@ func printPlan(steps []agent.PlanStep) {
 		case "in_progress":
 			mark = "▶️ "
 		}
-		fmt.Printf("     %s %s\n", mark, s.Step)
+		fmt.Fprintf(w, "     %s %s\n", mark, s.Step)
 	}
 }
 

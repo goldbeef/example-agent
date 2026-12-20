@@ -175,9 +175,10 @@ type oauthSession struct {
 	server string // its URL, the key in the store
 	conf   MCPOAuthConfig
 
-	mu    sync.Mutex
-	entry oauthEntry
-	has   bool
+	mu        sync.Mutex
+	entry     oauthEntry
+	has       bool
+	loggedOut bool // signed out with /logout: no new sign-in until the agent restarts
 }
 
 func newOAuthSession(o *MCPOAuth, name, server string, conf MCPOAuthConfig) *oauthSession {
@@ -206,6 +207,77 @@ func (s *oauthSession) status() string {
 		out += ")"
 	}
 	return out
+}
+
+// logout forgets the token here and in the store, and revokes it at the authorization server when
+// that is possible. The result says what happened, for the user; it never contains a token.
+func (s *oauthSession) logout(ctx context.Context) (string, error) {
+	s.mu.Lock()
+	e, has := s.entry, s.has
+	s.has, s.loggedOut = false, true
+	s.entry = oauthEntry{}
+	s.mu.Unlock()
+	if !has {
+		return "", fmt.Errorf("not signed in to %s", s.name)
+	}
+	if err := s.o.Store.put(s.server, oauthEntry{}); err != nil {
+		return "", fmt.Errorf("removing the token from %s: %w", s.o.Store.Path, err)
+	}
+	return s.o.revoke(ctx, e), nil
+}
+
+// revoke revokes the refresh token, then the access token (RFC 7009). It returns a note for the
+// user: revoked, or why the token stays valid at the server.
+func (o *MCPOAuth) revoke(ctx context.Context, e oauthEntry) string {
+	host := hostOf(e.Issuer)
+	until := "until it expires"
+	if !e.Expiry.IsZero() {
+		until = "until it expires (" + e.Expiry.Local().Format("2006-01-02 15:04") + ")"
+	}
+	as, err := o.serverMetadata(ctx, e.Issuer)
+	if err != nil {
+		return fmt.Sprintf("could not revoke it at %s (%v); the token stays valid there %s", host, err, until)
+	}
+	if as.RevocationEndpoint == "" {
+		return fmt.Sprintf("%s offers no way to revoke tokens; the token stays valid there %s", host, until)
+	}
+	if err := checkMCPURL(as.RevocationEndpoint); err != nil {
+		return fmt.Sprintf("not revoked: revocation endpoint: %v; the token stays valid at %s %s", err, host, until)
+	}
+	tokens := []struct{ value, hint string }{{e.RefreshToken, "refresh_token"}, {e.AccessToken, "access_token"}}
+	for _, t := range tokens {
+		if t.value == "" {
+			continue
+		}
+		if err := o.revokeOne(ctx, as.RevocationEndpoint, e, t.value, t.hint); err != nil {
+			return fmt.Sprintf("revoking it at %s failed (%v); the token may stay valid there %s", host, err, until)
+		}
+	}
+	return "revoked at " + host
+}
+
+func (o *MCPOAuth) revokeOne(ctx context.Context, endpoint string, e oauthEntry, token, hint string) error {
+	form := url.Values{"token": {token}, "token_type_hint": {hint}, "client_id": {e.ClientID}}
+	if e.ClientSecret != "" && e.AuthMethod != "client_secret_basic" {
+		form.Set("client_secret", e.ClientSecret)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, strings.NewReader(form.Encode()))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	if e.ClientSecret != "" && e.AuthMethod == "client_secret_basic" {
+		req.SetBasicAuth(url.QueryEscape(e.ClientID), url.QueryEscape(e.ClientSecret))
+	}
+	resp, err := o.httpClient().Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK { // RFC 7009: 200 also for tokens that were already invalid
+		return errors.New(resp.Status)
+	}
+	return nil
 }
 
 // token returns the access token to send, refreshing it first when it is about to expire.
@@ -460,6 +532,7 @@ type asMetadata struct {
 	AuthorizationEndpoint string   `json:"authorization_endpoint"`
 	TokenEndpoint         string   `json:"token_endpoint"`
 	RegistrationEndpoint  string   `json:"registration_endpoint"`
+	RevocationEndpoint    string   `json:"revocation_endpoint"`
 	CodeChallengeMethods  []string `json:"code_challenge_methods_supported"`
 	TokenAuthMethods      []string `json:"token_endpoint_auth_methods_supported"`
 }
@@ -725,4 +798,10 @@ func hasAuthorization(headers map[string]string) bool {
 		}
 	}
 	return false
+}
+
+func (s *oauthSession) signedOut() bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loggedOut
 }

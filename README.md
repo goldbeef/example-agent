@@ -72,7 +72,12 @@ Slash commands are handled by the agent itself, with no model call. Typing `/` o
 | Command | Effect |
 | --- | --- |
 | `/help` | List the commands |
+| `/usage` | Tokens used since the start (or `/clear`), with the cost if prices are set, and how full the context is |
+| `/compact [what to keep]` | Compact the history now instead of waiting for 75% of the budget, e.g. `/compact keep the list of failing tests` |
+| `/plan` | Show the current plan (the checklist from `update_plan`) again |
+| `/clear` | Start a new, empty session; the current one stays saved and `-r <id>` resumes it |
 | `/mcp` | Show the started MCP servers and their tools (same as `-mcp`) |
+| `/logout [server]` | Sign out of a remote MCP server (the token is removed and, where the server allows, revoked); without a name, list the signed-in servers |
 | `/skills` | List the skills with their descriptions |
 | `/<skill> <task>` | Run the task with that skill, e.g. `/changelog fixed the login bug` |
 | `/<server>:<prompt> [args]` | Run an MCP server's prompt, e.g. `/github:review_pr 42` (see [Resources and prompts](#resources-and-prompts)) |
@@ -278,7 +283,7 @@ Create `.agent/mcp.json` in the workspace. The format is the same as Claude Desk
   Signed in to linear
 ```
 
-The token is kept outside the workspace (`~/Library/Application Support/example-agent/mcp-oauth.json` on macOS, `~/.config/example-agent/mcp-oauth.json` on Linux, readable only by you) and renewed automatically, so later starts don't ask. To sign out, delete the server's entry from that file. A server that doesn't allow automatic registration (GitHub, for example) needs an OAuth app you register yourself: add `"oauth": {"client_id": "…", "client_secret": "${SECRET}", "scopes": ["…"], "callback_port": 8765}`. If you set an `Authorization` header yourself, no sign-in is attempted.
+The token is kept outside the workspace (`~/Library/Application Support/example-agent/mcp-oauth.json` on macOS, `~/.config/example-agent/mcp-oauth.json` on Linux, readable only by you) and renewed automatically, so later starts don't ask. To sign out, use `/logout <server>`: the token is removed from that file and revoked at the server when it supports that; the next start asks you to sign in again. A server that doesn't allow automatic registration (GitHub, for example) needs an OAuth app you register yourself: add `"oauth": {"client_id": "…", "client_secret": "${SECRET}", "scopes": ["…"], "callback_port": 8765}`. If you set an `Authorization` header yourself, no sign-in is attempted.
 
 The old `"type": "sse"` transport is not supported either; most servers offer Streamable HTTP at `/mcp` as well. Redirects are not followed, so a token never goes to another host.
 
@@ -440,6 +445,6 @@ Cases live in `evals/cases.json`. Each runs in a fresh temporary workspace; writ
 
 ## Roadmap
 
-Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio and HTTP with OAuth; tools, resources, prompts), line editing at the prompt, slash commands with a menu while typing.
+Done: agent loop, file tools, multi-model support, long-term memory, session resume, context management, streaming output, Ctrl+C cancels the current task, `edit_file`, `run_command`, planning tool, observability, evals, security fixes (symlink escape, confirmation for memory writes), `forget`, multiple saved sessions, compaction archive, skills, MCP client (stdio and HTTP with OAuth; tools, resources, prompts), line editing at the prompt, slash commands with a menu while typing (`/usage`, `/compact`, `/plan`, `/clear`, `/logout` and more).
 
 Ideas for later: running commands in a sandbox, more eval cases, MCP over HTTP, MCP resources and prompts.

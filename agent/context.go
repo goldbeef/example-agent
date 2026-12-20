@@ -69,23 +69,46 @@ func (a *Agent) compact(ctx context.Context) int {
 	if a.ContextLimit <= 0 || a.estimateTokens() <= threshold {
 		return 0
 	}
+	removed, _, _ := a.compactSteps(ctx, func() bool { return roughTokens(a.messages) > threshold }, "")
+	return removed
+}
+
+// CompactResult says what Compact did. Before and After are estimated tokens.
+type CompactResult struct {
+	Before, After int
+	Elided        bool // old tool outputs were replaced
+	Summarized    int  // messages removed by summarizing (net: the summary replaces them); 0 when there were too few turns
+}
+
+// Compact compacts the history now, whatever its size (the /compact command): old tool outputs are
+// elided and everything before the last 2 user turns is summarized. focus, if set, tells the
+// summarizer what else to keep. Nothing to do means no model call.
+func (a *Agent) Compact(ctx context.Context, focus string) (CompactResult, error) {
+	r := CompactResult{Before: a.estimateTokens()}
+	var err error
+	r.Summarized, r.Elided, err = a.compactSteps(ctx, func() bool { return true }, focus)
+	r.After = a.estimateTokens()
+	return r, err
+}
+
+// compactSteps runs the two steps: eliding, then summarizing when needed() says the history is
+// still too big. It reports and logs the result.
+func (a *Agent) compactSteps(ctx context.Context, needed func() bool, focus string) (removed int, elided bool, err error) {
 	before := a.estimateTokens()
 
 	// Step 1: elide old tool outputs.
 	originals := a.elideToolResults()
-	elided := len(originals) > 0
+	elided = len(originals) > 0
 	if elided {
 		a.lastPromptTokens = 0 // the real usage no longer matches the history
 		a.archive(ArchiveEntry{Kind: "elide", Messages: originals})
 	}
-	removed := 0
-	if roughTokens(a.messages) > threshold {
+	if needed() {
 		// Step 2: summarize old turns.
-		n, err := a.summarize(ctx)
+		removed, err = a.summarize(ctx, focus)
 		if err != nil && ctx.Err() == nil && a.OnCompact != nil {
 			a.OnCompact(fmt.Sprintf("summarizing failed, continuing without it: %v", err))
 		}
-		removed = n
 	}
 	if elided || removed > 0 {
 		note := fmt.Sprintf("context compacted: ~%d → ~%d tokens", before, roughTokens(a.messages))
@@ -94,7 +117,24 @@ func (a *Agent) compact(ctx context.Context) int {
 			a.OnCompact(note)
 		}
 	}
-	return removed
+	return removed, elided, err
+}
+
+// ContextTokens estimates how many tokens the history (with the system prompt) takes now.
+func (a *Agent) ContextTokens() int { return a.estimateTokens() }
+
+// SystemTokens estimates the system prompt's share of ContextTokens (instructions, skills, memory).
+func (a *Agent) SystemTokens() int { return roughTokens(a.messages[:1]) }
+
+// Messages is the number of messages in the history, without the system prompt.
+func (a *Agent) Messages() int { return len(a.messages) - 1 }
+
+// Reset starts an empty history (the /clear command): the system prompt stays, and the usage
+// counters start over.
+func (a *Agent) Reset() {
+	a.messages = a.messages[:1]
+	a.lastPromptTokens, a.lastCount = 0, 0
+	a.TaskUsage, a.SessionUsage = Usage{}, Usage{}
 }
 
 // elideToolResults replaces long tool outputs that the model has already responded to,
@@ -130,7 +170,7 @@ func (a *Agent) elideToolResults() []openai.ChatCompletionMessageParamUnion {
 
 // summarize replaces everything between the system prompt and the last keepTurns user turns
 // with one summary message. It returns the number of messages removed.
-func (a *Agent) summarize(ctx context.Context) (int, error) {
+func (a *Agent) summarize(ctx context.Context, focus string) (int, error) {
 	// Cut only at a user message, so an assistant tool call is never separated from its tool results.
 	// An earlier summary is not a turn: counting it would re-summarize a lone summary for nothing.
 	var userIdx []int
@@ -150,7 +190,7 @@ func (a *Agent) summarize(ctx context.Context) (int, error) {
 	resp, err := a.client.Chat.Completions.New(ctx, openai.ChatCompletionNewParams{
 		Model: a.model,
 		Messages: []openai.ChatCompletionMessageParamUnion{
-			openai.SystemMessage(summarizePrompt),
+			openai.SystemMessage(summarizerPrompt(focus)),
 			openai.UserMessage(render(a.messages[1:cut])),
 		},
 	})
@@ -171,6 +211,15 @@ func (a *Agent) summarize(ctx context.Context) (int, error) {
 	a.messages = kept
 	a.lastPromptTokens = 0
 	return removed, nil
+}
+
+// summarizerPrompt adds the user's /compact instructions after the fixed rules.
+func summarizerPrompt(focus string) string {
+	if focus = strings.TrimSpace(focus); focus == "" {
+		return summarizePrompt
+	}
+	return summarizePrompt + "\nThe user also asked to keep the following, wherever these messages mention it: " + focus +
+		"\nIf these messages do not mention it, leave it out without comment (the latest turns are kept separately)."
 }
 
 // isSummary reports whether a user message is a summary written by compaction.

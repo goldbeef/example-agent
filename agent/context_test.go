@@ -211,13 +211,13 @@ func TestSummaryIsNotATurn(t *testing.T) {
 
 	// system, summary, 2 turns: only the summary is older than the last 2 turns, so nothing to do.
 	a := withSummary(2)
-	if n, err := a.summarize(context.Background()); n != 0 || err != nil || calls != 0 {
+	if n, err := a.summarize(context.Background(), ""); n != 0 || err != nil || calls != 0 {
 		t.Fatalf("re-summarized a lone summary: removed=%d err=%v calls=%d", n, err, calls)
 	}
 
 	// system, summary, 3 turns: the old summary is summarized together with turn 1.
 	a = withSummary(3)
-	n, err := a.summarize(context.Background())
+	n, err := a.summarize(context.Background(), "")
 	if err != nil || calls != 1 || n != 4 { // summary + 4 messages of turn 1 → 1 new summary
 		t.Fatalf("removed=%d err=%v calls=%d", n, err, calls)
 	}

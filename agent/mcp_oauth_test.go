@@ -26,6 +26,7 @@ type oauthFake struct {
 	prmResource  string // overrides the resource in the resource metadata
 	expiresIn    int
 	refreshFails bool
+	noRevoke     bool // metadata without revocation_endpoint
 
 	mu         sync.Mutex
 	valid      map[string]bool // access tokens the MCP server accepts
@@ -34,6 +35,7 @@ type oauthFake struct {
 	authParams url.Values
 	challenge  string
 	issued     int
+	revoked    []url.Values
 }
 
 func newOAuthFake(t *testing.T) *oauthFake {
@@ -78,10 +80,20 @@ func (f *oauthFake) serveAS(w http.ResponseWriter, r *http.Request) {
 		if f.noS256 {
 			methods = nil
 		}
-		json.NewEncoder(w).Encode(map[string]any{
+		md := map[string]any{
 			"issuer": f.as.URL, "authorization_endpoint": f.as.URL + "/authorize", "token_endpoint": f.as.URL + "/token",
 			"registration_endpoint": f.as.URL + "/register", "code_challenge_methods_supported": methods,
-		})
+		}
+		if !f.noRevoke {
+			md["revocation_endpoint"] = f.as.URL + "/revoke"
+		}
+		json.NewEncoder(w).Encode(md)
+	case "/revoke":
+		r.ParseForm()
+		f.mu.Lock()
+		f.revoked = append(f.revoked, r.PostForm)
+		delete(f.valid, r.PostForm.Get("token"))
+		f.mu.Unlock()
 	case "/register":
 		f.mu.Lock()
 		f.registered++

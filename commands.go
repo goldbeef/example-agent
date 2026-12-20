@@ -36,11 +36,18 @@ type commands struct {
 	// builtinTools are the agent's tool names before MCP tools were added, so /mcp shows the same
 	// agent-side names as a normal start.
 	builtinTools map[string]bool
+
+	session *sessionCommands // /usage, /compact, /plan, /clear; nil in tests that don't need them
 }
 
 var builtinCommands = []struct{ name, help string }{
 	{"help", "list the commands"},
+	{"usage", "tokens used, and how full the context is"},
+	{"compact", "compact the history now; text after it says what to keep"},
+	{"plan", "show the current plan"},
+	{"clear", "start a new session (the current one stays saved)"},
 	{"mcp", "show the MCP servers and their tools"},
+	{"logout", "sign out of a remote MCP server"},
 	{"skills", "list the skills"},
 	{"exit", "quit"},
 }
@@ -141,6 +148,16 @@ func (c *commands) handle(name, args string) (task string, quit bool) {
 			}
 			printMCPServer(c.out, srv, c.builtinTools)
 		}
+		return "", false
+	case "logout":
+		c.logout(args)
+		return "", false
+	case "usage", "compact", "plan", "clear":
+		if c.session == nil {
+			fmt.Fprintf(c.out, "/%s is not available here.\n", name)
+			return "", false
+		}
+		c.session.handle(c.out, name, args)
 		return "", false
 	}
 	if strings.Contains(name, ":") {

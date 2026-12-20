@@ -99,6 +99,31 @@ func (c *MCPClient) AuthStatus() string {
 	return ""
 }
 
+// SignedIn reports whether the client has an OAuth token. ok is false when the server does not use
+// OAuth sign-in (stdio, or an Authorization header from the config).
+func (c *MCPClient) SignedIn() (signedIn, ok bool) {
+	if c.http == nil || c.http.auth == nil {
+		return false, false
+	}
+	c.http.auth.mu.Lock()
+	defer c.http.auth.mu.Unlock()
+	return c.http.auth.has, true
+}
+
+// Logout signs out of an OAuth server: the token is dropped here and from the token file, and
+// revoked at the authorization server when it allows. The note says what happened at the server.
+func (c *MCPClient) Logout(ctx context.Context) (note string, err error) {
+	switch {
+	case c.http == nil:
+		return "", fmt.Errorf("%s runs locally (stdio); there is no sign-in", c.Name)
+	case c.http.auth == nil && hasAuthorization(c.http.headers):
+		return "", fmt.Errorf("%s uses the Authorization header from %s; remove it there to stop sending it", c.Name, MCPConfigFile)
+	case c.http.auth == nil:
+		return "", fmt.Errorf("%s does not use a sign-in", c.Name)
+	}
+	return c.http.auth.logout(ctx)
+}
+
 // checkMCPURL allows https, and plain http only to this machine.
 func checkMCPURL(raw string) error {
 	u, err := url.Parse(raw)
@@ -128,6 +153,9 @@ func (c *MCPClient) httpCall(ctx context.Context, method string, params any) (js
 	var si *errSignIn
 	if errors.As(err, &si) && c.http.auth != nil && c.http.auth.refresh(ctx) == nil {
 		res, err = c.httpRoundTrip(ctx, method, params) // the token had expired; it is renewed now
+	}
+	if errors.As(err, &si) && method != "initialize" && c.http.auth != nil && c.http.auth.signedOut() {
+		return nil, fmt.Errorf("you signed out of MCP server %s with /logout; restart the agent to sign in again", c.Name)
 	}
 	if errors.As(err, &si) && method != "initialize" {
 		return nil, fmt.Errorf("MCP server %s no longer accepts the sign-in, and it could not be renewed; restart the agent to sign in again", c.Name)
